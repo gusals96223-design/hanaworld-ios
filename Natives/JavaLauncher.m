@@ -27,8 +27,10 @@ BOOL validateVirtualMemorySpace(size_t size) {
     size <<= 20; // convert to MB
     void *map = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     // check if process successfully maps and unmaps a contiguous range
-    if(map == MAP_FAILED || munmap(map, size) != 0)
+    if(map == MAP_FAILED || munmap(map, size) != 0) {
+        NSLog(@"[JavaLauncher] Reserving %zu MB failed: errno=%d", size >> 20, errno);
         return NO;
+    }
     return YES;
 }
 
@@ -216,6 +218,14 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
         allocmem = getPrefInt(@"java.allocated_memory");
     }
     NSLog(@"[JavaLauncher] Max RAM allocation is set to %d MB", allocmem);
+    // 하나월드: 연속 공간이 모자라면 256MB 씩 낮춰 2048 까지 다시 잡아 보고, 되면 그 크기로 시작(창 안 띄움)
+    int wantedmem = allocmem;
+    while (!validateVirtualMemorySpace(allocmem) && allocmem - 256 >= 2048) {
+        allocmem -= 256;
+    }
+    if (allocmem != wantedmem) {
+        NSLog(@"[JavaLauncher] Lowered RAM allocation %d -> %d MB to fit contiguous space", wantedmem, allocmem);
+    }
     if (!validateVirtualMemorySpace(allocmem)) {
         UIKit_returnToSplitView();
         if (getEntitlementValue(@"com.apple.developer.kernel.increased-memory-limit")) {
