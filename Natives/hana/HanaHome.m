@@ -1,4 +1,5 @@
 #import "HanaHome.h"
+#import "HanaRefresh.h"
 #import "AccountListViewController.h"
 #import "LauncherMenuViewController.h"
 #import "LauncherNavigationController.h"
@@ -453,6 +454,11 @@ static UILabel *label(CGFloat size, BOOL bold, UIColor *color) {
     [self add:alert title:user.length ? [NSString stringWithFormat:@"계정 바꾸기 · %@", [user hasPrefix:@"Demo."] ? [user substringFromIndex:5] : user] : @"계정 바꾸기"
           run:^{ [self chooseAccountFrom:sender thenPlay:NO]; }];
     [self add:alert title:@"터치 단추 편집" run:^{ [self.detail enterCustomControls]; }];
+    NSDate *until = HanaRefresh.expiryDate;
+    NSDateFormatter *fmt = [NSDateFormatter new];
+    fmt.dateFormat = @"M월 d일";
+    [self add:alert title:until ? [NSString stringWithFormat:@"앱 기간 연장 · %@까지", [fmt stringFromDate:until]] : @"앱 기간 연장"
+          run:^{ [HanaRefresh runManually]; }];
     [self add:alert title:@"오류 기록 보내기" run:^{
         NSURL *log = [NSURL fileURLWithPath:[NSString stringWithFormat:@"%s/latestlog.old.txt", getenv("AME_HOME")]];
         UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[log] applicationActivities:nil];

@@ -1,6 +1,7 @@
 #import <Security/Security.h>
 #import "HanaRefresh.h"
 #import "HanaBuiltInJIT.h"
+#import "UIKit+hook.h"
 #import "utils.h"
 
 #if HANA_REFRESH
@@ -59,10 +60,17 @@ static BOOL running;
 
 #pragma mark 화면
 
+// currentVC() 는 알림창에서 멈춰서, "연장 중…" 창이 떠 있으면 그 위에 인증 창을 못 띄운다.
+static UIViewController *topVC(void) {
+    UIViewController *vc = UIWindow.mainWindow.rootViewController;
+    while (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) vc = vc.presentedViewController;
+    return vc;
+}
+
 + (void)alert:(NSString *)title message:(NSString *)msg {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"확인" style:UIAlertActionStyleCancel handler:nil]];
-    [currentVC() presentViewController:a animated:YES completion:nil];
+    [topVC() presentViewController:a animated:YES completion:nil];
 }
 
 + (NSString *)dayText:(NSDate *)d {
@@ -96,7 +104,7 @@ static BOOL running;
         [self saveEmail:email password:pw];
         next();
     }]];
-    [currentVC() presentViewController:a animated:YES completion:nil];
+    [topVC() presentViewController:a animated:YES completion:nil];
 }
 
 #pragma mark 2단계 인증(백그라운드 스레드에서 불림)
@@ -130,7 +138,7 @@ static char *askCode(void *ctx, const char *paramsJSON) {
         [a addAction:[UIAlertAction actionWithTitle:@"그만두기" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) {
             dispatch_semaphore_signal(done);
         }]];
-        [currentVC() presentViewController:a animated:YES completion:nil];
+        [topVC() presentViewController:a animated:YES completion:nil];
     });
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
     return answer.length ? strdup(answer.UTF8String) : NULL;
@@ -156,13 +164,13 @@ static char *askCode(void *ctx, const char *paramsJSON) {
     if (running) return;
     NSString *why = HanaBuiltInJIT.unavailableReason;
     if (why) { [self alert:@"앱 기간 연장" message:why]; return; }
-    if ([HanaBuiltInJIT askTunnelFrom:currentVC() retry:^{ [self run]; }]) return;
+    if ([HanaBuiltInJIT askTunnelFrom:topVC() retry:^{ [self run]; }]) return;
     NSDictionary *acct = self.savedAccount;
     if (!acct) { [self askAccountThen:^{ [self run]; }]; return; }
 
     running = YES;
     UIAlertController *wait = [UIAlertController alertControllerWithTitle:@"앱 기간 연장 중…" message:@"애플에서 새 7일 기간을 받고 있어요.\n잠시만 기다려 주세요." preferredStyle:UIAlertControllerStyleAlert];
-    [currentVC() presentViewController:wait animated:YES completion:nil];
+    [topVC() presentViewController:wait animated:YES completion:nil];
 
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSString *store = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"HanaRefresh"];
