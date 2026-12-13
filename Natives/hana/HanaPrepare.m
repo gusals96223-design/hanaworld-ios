@@ -219,7 +219,7 @@ static long long verifyEnvelope(NSData *body, NSString *issued, NSString *signat
 
 #pragma mark 폰 설정
 
-static NSString *gameDirectory(void) {
+NSString *HanaGameDirectory(void) {
     return [NSString stringWithFormat:@"%s/instances/%@/%@", getenv("AME_HOME"), getPrefObject(@"general.game_directory"),
         [PLProfiles resolveKeyForCurrentProfile:@"gameDir"]].stringByStandardizingPath;
 }
@@ -345,7 +345,7 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
         NSString *name = account.authData[@"username"];
         if (!token.length || !isHex(uuid, 32) || !name.length) HANA_FAIL(@"계정 정보를 읽지 못했어요. 계정을 다시 로그인해 주세요.");
 
-        NSString *game = gameDirectory();
+        NSString *game = HanaGameDirectory();
         ensureDir(game);
         progress(@"하나월드 접속 인증 중", 0.02f);
         // 받은 표(15분·같은 IP)를 다시 써서 Mojang 에 너무 자주 묻지 않는다(안드로이드 11-20 429 사고). 앱 판이 바뀌면 새로 받는다.

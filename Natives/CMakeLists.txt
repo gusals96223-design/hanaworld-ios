@@ -128,6 +128,7 @@ add_executable(AngelAuraAmethyst
   installer/ModpackInstallViewController.m
   installer/FabricUtils.m
   hana/HanaPrepare.m
+  hana/HanaDiscord.m
   installer/modpack/ModpackUtils.m
   installer/modpack/ModpackAPI.m
   installer/modpack/CurseForgeAPI.m

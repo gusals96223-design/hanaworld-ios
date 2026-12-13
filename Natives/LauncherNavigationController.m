@@ -18,6 +18,7 @@
 #import "ios_uikit_bridge.h"
 #import "utils.h"
 #import "hana/HanaPrepare.h"
+#import "hana/HanaDiscord.h"
 
 #import <objc/runtime.h>
 #include <sys/time.h>
@@ -291,6 +292,12 @@ static void *ProgressObserverContext = &ProgressObserverContext;
         UIViewController *view = [(UINavigationController *)self.splitViewController.viewControllers[0]
         viewControllers][0];
         [view performSelector:@selector(selectAccount:) withObject:sender];
+        return;
+    }
+
+    // 하나: 게임이 '디스코드 안 이어짐'이라고 알려 준 계정이면 먼저 묻는다(안드로이드·PC 와 같은 규칙). 답한 뒤 다시 여기로 온다.
+    NSString *hanaVersion = PLProfiles.current.profiles[self.versionTextField.text][@"lastVersionId"];
+    if ([hanaVersion isEqualToString:HanaVersionId] && HanaDiscordBeforePlay(self, ^{ [self launchMinecraft:sender]; })) {
         return;
     }
 
