@@ -25,6 +25,7 @@ jobs:
       - name: Build ipa (slimmed = no bundled JRE, sideload entitlements)
         run: |
           export PATH="$(brew --prefix)/opt/make/libexec/gnubin:$PATH"
+          xcodebuild -version
           make -j$(sysctl -n hw.ncpu) package PLATFORM=2 SLIMMED=1 BOOTJDK="$JAVA_HOME/bin"
           ls -la artifacts
 

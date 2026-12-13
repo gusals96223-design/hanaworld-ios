@@ -2,6 +2,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <libgen.h>
+#include <mach/mach.h>  // 하나: 새 Xcode SDK 는 mach 를 저절로 안 끌어옴
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
