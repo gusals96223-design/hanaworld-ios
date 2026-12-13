@@ -21,6 +21,7 @@
 #import "UIKit+hook.h"
 #import "ios_uikit_bridge.h"
 
+#import "hana/HanaHudTouch.h"
 #include "glfw_keycodes.h"
 #include "utils.h"
 
@@ -409,6 +410,7 @@ static GameSurfaceView* pojavWindow;
 }
 
 - (void)updateGrabState {
+    if (!isGrabbing && hanaTouch) { HanaHudTouchSend(hanaCode >= 2000 ? hanaCode : 0, NO); hanaTouch = nil; }   // 누르는 동안 키를 떼고 잊는다
     // Update cursor position
     if (isGrabbing == JNI_TRUE) {
         CGFloat screenScale = self.surfaceView.layer.contentsScale;
@@ -976,6 +978,10 @@ static GameSurfaceView* pojavWindow;
 #pragma mark - Input: On-screen touch events
 
 int touchesMovedCount;
+// 게임 중 하나 HUD(+ 단추 · 핫바 · 레이드 카드) 위에서 시작한 손가락 하나 — 시점 돌리기 · 클릭으로 보내지 않는다(안드로이드 MinecraftGLSurface.handleHanaHudTouch).
+static UITouch *hanaTouch;
+static int hanaCode;
+static CGPoint hanaStart;
 // Equals to Android ACTION_DOWN
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event
 {
@@ -984,6 +990,12 @@ int touchesMovedCount;
     for (UITouch *touch in touches) {
         if (touch.type == UITouchTypeIndirectPointer) {
             continue; // handle this in a different place
+        }
+        if (isGrabbing && !hanaTouch) {
+            CGPoint p = [touch locationInView:self.surfaceView];
+            CGSize size = self.surfaceView.bounds.size;
+            int code = size.width > 0 && size.height > 0 ? HanaHudTouchHit(p.x / size.width, p.y / size.height) : 0;
+            if (code) { hanaTouch = touch; hanaCode = code; hanaStart = p; HanaHudTouchSend(code, YES); continue; }
         }
         CGPoint locationInView = [touch locationInView:self.rootView];
         CGFloat screenScale = [[UIScreen mainScreen] scale];
@@ -1013,6 +1025,11 @@ int touchesMovedCount;
             }
             continue; // handle this in a different place
         }
+        if (touch == hanaTouch) {
+            CGPoint p = [touch locationInView:self.surfaceView];
+            if (hanaCode >= 1000 && hanaCode < 2000 && hypot(p.x - hanaStart.x, p.y - hanaStart.y) > 12) hanaCode = 0;   // 12pt 넘게 끌면 톡 취소
+            continue;
+        }
         if (self.hotbarTouch != touch && [self isTouchInactive:self.primaryTouch]) {
             // Replace the inactive touch with the current active touch
             self.primaryTouch = touch;
@@ -1029,6 +1046,7 @@ int touchesMovedCount;
         if (touch.type == UITouchTypeIndirectPointer) {
             continue; // handle this in a different place
         }
+        if (touch == hanaTouch) { HanaHudTouchSend(hanaCode, NO); hanaTouch = nil; continue; }
         [self sendTouchEvent:touch withUIEvent:event withEvent:ACTION_UP];
     }
 }
@@ -1044,6 +1062,7 @@ int touchesMovedCount;
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event
 {
     [super touchesCancelled:touches withEvent:event];
+    if (hanaTouch && [touches containsObject:hanaTouch] && hanaCode < 2000) hanaCode = 0;   // 취소된 톡은 누르지 않음(누르는 동안 키는 아래에서 뗌)
     [self touchesEndedGlobal:touches withEvent:event];
 }
 

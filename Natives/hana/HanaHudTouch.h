@@ -1,0 +1,9 @@
+#import <UIKit/UIKit.h>
+
+// 게임 중(잡힘) 하나 HUD 누르기 — 안드로이드 하나 앱 HanaHudHitTest · HanaTouchZones · HanaHudTapRouter 와 같은 규약.
+// fx, fy = 게임 화면 비율(0~1). 반환: 0 = HUD 밖, 1~9 = 하나 핫바 칸, 1000+키 = 톡 누르는 구역, 2000+키 = 누르는 동안 눌림 구역.
+// 구역은 코어(HanaCoreClient MobileHud)가 <게임 폴더>/hana/mobile-touch.json 에 적어 준다(+ 단추 · 레이드 참가/거절 · 실시간 전투).
+int HanaHudTouchHit(CGFloat fx, CGFloat fy);
+
+// 누를 때(down=YES) · 뗄 때(down=NO) 부른다. 핫바 · 누르는 동안 구역은 누르는 순간, 톡 구역은 뗄 때 키를 보낸다.
+void HanaHudTouchSend(int code, BOOL down);

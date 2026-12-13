@@ -130,6 +130,7 @@ add_executable(AngelAuraAmethyst
   hana/HanaPrepare.m
   hana/HanaDiscord.m
   hana/HanaHome.m
+  hana/HanaHudTouch.m
   installer/modpack/ModpackUtils.m
   installer/modpack/ModpackAPI.m
   installer/modpack/CurseForgeAPI.m
