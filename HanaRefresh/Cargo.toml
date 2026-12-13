@@ -1,0 +1,27 @@
+[package]
+name = "hana_refresh"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0"
+publish = false
+
+# 하나월드 앱 안 7일 갱신: 애플 로그인(isideload) → 새 프로필 받기 → misagent 로 이 폰에 설치(em_proxy 터널).
+# 결과 libhana_refresh.a 를 본 앱에 링크한다(Natives/HanaRefresh.m).
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+isideload = { version = "=0.6.0", default-features = false, features = ["install", "fs-storage", "tokio-mt"] }
+idevice = { version = "=0.1.68", default-features = false, features = ["ring", "tcp", "misagent"] }
+em_proxy = { git = "https://github.com/SideStore/em_proxy", rev = "6e117e140ca7cff4ff106bdefa18147552a0e592" }
+rootcause = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

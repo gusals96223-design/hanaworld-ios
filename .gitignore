@@ -16,3 +16,4 @@ project.xcworkspace/
 entitlements.codesign.xml
 /build-jit
 /HanaJITHelper/*.xcodeproj
+/HanaRefresh/target

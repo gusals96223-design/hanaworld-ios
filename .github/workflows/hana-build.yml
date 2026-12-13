@@ -44,6 +44,15 @@ jobs:
           cp -R "$RUNNER_TEMP/helper-out/Release-iphoneos/HanaJITHelper.appex" build-jit/
           ls -la build-jit build-jit/HanaJITHelper.appex
 
+      # 앱 안 7일 연장(HanaRefresh/): 애플 로그인 → 새 프로필 → 이 폰에 설치. 결과 .a 를 CMake 가 본 앱에 링크.
+      - name: Build in-app refresh (Rust)
+        run: |
+          set -euo pipefail
+          (cd HanaRefresh && IPHONEOS_DEPLOYMENT_TARGET=14.0 cargo build --release --target aarch64-apple-ios)
+          cp HanaRefresh/target/aarch64-apple-ios/release/libhana_refresh.a build-jit/
+          cp HanaRefresh/Cargo.lock artifacts-lock.txt
+          ls -la build-jit/libhana_refresh.a
+
       - name: Build ipa (slimmed = no bundled JRE, sideload entitlements)
         run: |
           export PATH="$(brew --prefix)/opt/make/libexec/gnubin:$PATH"
@@ -56,5 +65,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: hanaworld-ios-ipa
-          path: artifacts/*.ipa
+          path: |
+            artifacts/*.ipa
+            artifacts-lock.txt
           retention-days: 14

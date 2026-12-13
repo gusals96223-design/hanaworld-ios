@@ -1,0 +1,12 @@
+#import <UIKit/UIKit.h>
+
+// 앱 안 7일 연장: 무료 애플 계정 앱은 7일 뒤 안 열린다. PC 없이 이 폰에서 애플 로그인 → 새 7일 프로필 설치.
+// 실제 일은 libhana_refresh.a(HanaRefresh/ Rust). WireGuard(HanaWorld) 가 켜져 있어야 한다.
+@interface HanaRefresh : NSObject
+// 이 앱이 열리는 마지막 날(알 수 없으면 nil).
++ (NSDate *)expiryDate;
+// 앱 시작 때: 남은 날이 3일 이하면 알아서 연장한다(처음이면 애플 계정을 묻는다).
++ (void)checkAtLaunch;
+// 메뉴 '앱 기간 연장' 버튼.
++ (void)runManually;
+@end

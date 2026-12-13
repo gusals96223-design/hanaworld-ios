@@ -2,6 +2,7 @@
 #import "AccountListViewController.h"
 #import "AFNetworking.h"
 #import "ALTServerConnection.h"
+#import "HanaRefresh.h"
 #import "LauncherNavigationController.h"
 #import "LauncherMenuViewController.h"
 #import "LauncherNewsViewController.h"
@@ -76,6 +77,10 @@
           title:localize(@"launcher.menu.execute_jar", nil)
           imageName:@"MenuInstallJar" action:^{
         [contentNavigationController performSelector:@selector(enterModInstaller)];
+    }]];
+    [self.options addObject:(id)[LauncherMenuCustomItem
+          title:@"앱 기간 연장" imageName:@"calendar.badge.clock" action:^{
+        [HanaRefresh runManually];
     }]];
     
     // TODO: Finish log-uploading service integration

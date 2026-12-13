@@ -100,6 +100,7 @@ add_executable(AngelAuraAmethyst
   main_hook.m
   JavaLauncher.m
   HanaBuiltInJIT.m
+  HanaRefresh.m
   external/fishhook/fishhook.c
   UIKit+hook.m
 
@@ -209,6 +210,11 @@ target_link_libraries(AngelAuraAmethyst
   "-framework WebKit"
   "-weak_framework SafariServices"
 )
+# 앱 안 7일 연장(HanaRefresh/ Rust). CI 가 build-jit/ 에 만들어 둔 때만 링크한다.
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../build-jit/libhana_refresh.a")
+  target_link_libraries(AngelAuraAmethyst PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../build-jit/libhana_refresh.a" "-framework SystemConfiguration")
+  target_compile_definitions(AngelAuraAmethyst PRIVATE HANA_REFRESH=1)
+endif()
 set_target_properties(AngelAuraAmethyst PROPERTIES
   MACOSX_BUNDLE TRUE
   MACOSX_FRAMEWORK_IDENTIFIER org.cmake.ExecutableTarget

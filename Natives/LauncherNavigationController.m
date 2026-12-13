@@ -1,4 +1,5 @@
 #import "HanaBuiltInJIT.h"
+#import "HanaRefresh.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "authenticator/BaseAuthenticator.h"
 #import "AFNetworking.h"
@@ -43,6 +44,12 @@ static void *ProgressObserverContext = &ProgressObserverContext;
 @end
 
 @implementation LauncherNavigationController
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    static dispatch_once_t once; // 앱 켤 때 한 번: 7일 기간이 3일 아래로 남았으면 알아서 연장
+    dispatch_once(&once, ^{ [HanaRefresh checkAtLaunch]; });
+}
 
 - (void)viewDidLoad
 {
