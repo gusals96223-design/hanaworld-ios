@@ -33,6 +33,8 @@ jobs:
           ROOT="$PWD"; mkdir -p build-jit/emproxy-include
           git clone -q https://github.com/StikDebug/StikJIT "$RUNNER_TEMP/StikJIT"
           git -C "$RUNNER_TEMP/StikJIT" checkout -q a9ccad90c7a8cb547f77ff338890e6633a65ac43
+          # 원작은 페이지 주소를 9자리로 잘라 0x7e.. 같은 JIT 영역이 준비 안 됨 → 첫 실행 SIGBUS(12-13 hs_err)
+          git -C "$RUNNER_TEMP/StikJIT" apply "$ROOT/HanaJITHelper/stikjit-addr64.patch"
           (cd "$RUNNER_TEMP/StikJIT" && xcodegen -q && xcodebuild -quiet -project StikJIT.xcodeproj -target StikJIT -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO APPLICATION_EXTENSION_API_ONLY=YES SYMROOT="$RUNNER_TEMP/stik-out" build)
           cp -R "$RUNNER_TEMP/stik-out/Release-iphoneos/StikJIT.framework" build-jit/
           git clone -q https://github.com/SideStore/em_proxy "$RUNNER_TEMP/em_proxy"
