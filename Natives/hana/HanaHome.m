@@ -292,7 +292,9 @@ static UILabel *label(CGFloat size, BOOL bold, UIColor *color) {
         caption = @"로그인하면 바로 게임 준비를 시작해요";
     } else {
         title = @"▶  게임 시작";
-        caption = @"처음 한 번은 게임 파일을 받아요(약 400MB) · Wi-Fi를 추천해요";
+        // 마인크래프트 본체 jar 가 있으면 이미 한 번 받은 기기(안드로이드는 PREF_READY 로 같은 판단)
+        BOOL ready = [NSFileManager.defaultManager fileExistsAtPath:[NSString stringWithFormat:@"%s/versions/1.21.1/1.21.1.jar", getenv("GAME_DIR")]];
+        caption = ready ? @"게임 파일 준비 끝 · 바로 들어가요" : @"처음 한 번은 게임 파일을 받아요(약 400MB) · Wi-Fi를 추천해요";
     }
     [self.play setTitle:title forState:UIControlStateNormal];
     [self.play setTitleColor:titleColor forState:UIControlStateNormal];
