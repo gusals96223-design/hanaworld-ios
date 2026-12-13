@@ -33,7 +33,7 @@ jobs:
           ROOT="$PWD"; mkdir -p build-jit/emproxy-include
           git clone -q https://github.com/StikDebug/StikJIT "$RUNNER_TEMP/StikJIT"
           git -C "$RUNNER_TEMP/StikJIT" checkout -q a9ccad90c7a8cb547f77ff338890e6633a65ac43
-          (cd "$RUNNER_TEMP/StikJIT" && xcodegen -q && xcodebuild -quiet -project StikJIT.xcodeproj -target StikJIT -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO SYMROOT="$RUNNER_TEMP/stik-out" build)
+          (cd "$RUNNER_TEMP/StikJIT" && xcodegen -q && xcodebuild -quiet -project StikJIT.xcodeproj -target StikJIT -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO APPLICATION_EXTENSION_API_ONLY=YES SYMROOT="$RUNNER_TEMP/stik-out" build)
           cp -R "$RUNNER_TEMP/stik-out/Release-iphoneos/StikJIT.framework" build-jit/
           git clone -q https://github.com/SideStore/em_proxy "$RUNNER_TEMP/em_proxy"
           git -C "$RUNNER_TEMP/em_proxy" checkout -q 6e117e140ca7cff4ff106bdefa18147552a0e592

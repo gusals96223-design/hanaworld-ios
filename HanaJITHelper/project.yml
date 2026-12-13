@@ -28,4 +28,4 @@ targets:
         SWIFT_INCLUDE_PATHS: "$(SRCROOT)/../build-jit/emproxy-include"
         LIBRARY_SEARCH_PATHS: "$(SRCROOT)/../build-jit"
         OTHER_LDFLAGS: "$(inherited) -framework StikJIT -lem_proxy"
-        APPLICATION_EXTENSION_API_ONLY: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
