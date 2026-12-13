@@ -29,6 +29,7 @@
 
 // 코어가 적는 지금 화면 종류(HanaScreenKind)와, 창이 열린 동안 비킨 단추의 원래 자리 열쇠
 static NSString *hanaScreenKind = @"";
+static BOOL hanaTabPager;   // 접속자 명단 [이전] [다음] 이 떠 있는지
 static char hanaHomeKey;
 
 int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t buffersize);
@@ -114,8 +115,10 @@ static GameSurfaceView* pojavWindow;
     [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
         NSString *kind = HanaScreenKind();
         if (!weakSelf) { [timer invalidate]; return; }
-        if ([kind isEqualToString:hanaScreenKind]) return;
+        BOOL pager = HanaTabPagerRects().count > 0;
+        if ([kind isEqualToString:hanaScreenKind] && pager == hanaTabPager) return;
         hanaScreenKind = kind;
+        hanaTabPager = pager;
         [weakSelf updateControlHiddenState:weakSelf.toggleHidden];
     }];
 
@@ -423,6 +426,35 @@ static GameSurfaceView* pojavWindow;
         }
     }
     [self hanaArrangeMenuColumn];
+    [self hanaAvoidTabPager];
+}
+
+// 12-13 사용자 "접속자 탭볼때 이전 다음버튼이랑 곂침": 명단이 떠 있는 동안 [이전] [다음] 위에 놓인 단추는 숨기고,
+// 접속자 단추(명단을 닫는 켜고 끄기 단추)만 그 구역 바로 아래로 내린다. 원래 자리는 hanaArrangeMenuColumn 이 되돌린다.
+- (void)hanaAvoidTabPager {
+    if (!isGrabbing) return;
+    NSArray<NSValue *> *zones = HanaTabPagerRects();
+    if (zones.count == 0) return;
+    CGSize size = self.surfaceView.bounds.size;
+    NSMutableArray<NSValue *> *rects = [NSMutableArray new];
+    CGFloat bottom = 0;
+    for (NSValue *z in zones) {
+        CGRect n = z.CGRectValue;
+        CGRect r = [self.surfaceView convertRect:CGRectMake(n.origin.x * size.width, n.origin.y * size.height, n.size.width * size.width, n.size.height * size.height) toView:self.ctrlView];
+        [rects addObject:[NSValue valueWithCGRect:r]];
+        bottom = MAX(bottom, CGRectGetMaxY(r));
+    }
+    for (UIView *view in self.ctrlView.subviews) {
+        if (view.hidden || ![view isKindOfClass:ControlButton.class] || [view isKindOfClass:ControlSubButton.class]) continue;
+        BOOL over = NO;
+        for (NSValue *r in rects) over = over || CGRectIntersectsRect(view.frame, r.CGRectValue);
+        if (!over) continue;
+        if ([[((ControlButton *)view).properties[@"keycodes"] firstObject] intValue] != GLFW_KEY_TAB) { view.hidden = YES; continue; }
+        objc_setAssociatedObject(view, &hanaHomeKey, [NSValue valueWithCGRect:view.frame], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CGRect frame = view.frame;
+        frame.origin.y = bottom + 8;
+        view.frame = frame;
+    }
 }
 
 // 창(가방 · 상자 · 하나 화면 등)이 열린 동안 보이는 단추를 화면 왼쪽 끝에 세로 한 줄로 비킨다 — 창 가운데 내용을 덮지 않게(안드로이드 HanaControls 하나 판 빈 곳 줄과 같은 생각).

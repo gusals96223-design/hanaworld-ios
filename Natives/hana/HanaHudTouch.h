@@ -14,3 +14,6 @@ NSString *HanaScreenKind(void);
 
 // 안드로이드 HanaScreenState.hidesControls 와 같은 규칙: 대전 · 로딩 · + 메뉴/폰 채팅 판이면 터치 단추를 전부 숨긴다.
 BOOL HanaScreenHidesControls(NSString *kind);
+
+// 접속자 명단(코어 HanaTab)의 [이전] [다음] 구역(게임 화면 비율 0~1). 명단이 안 떠 있거나 쪽이 하나면 빈 배열.
+NSArray<NSValue *> *HanaTabPagerRects(void);

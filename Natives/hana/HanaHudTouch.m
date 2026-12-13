@@ -25,14 +25,19 @@ static NSString *zonesJson(void) {
 }
 
 // HanaTouchZones.code: 구역 안이면 ZONE_FIRST/HOLD_FIRST + 키. 모르는 모양 · 터치 전용 키(F13~F25) 밖은 버린다.
-static int zoneCode(NSString *json, double fx, double fy) {
-    if (![json hasPrefix:@"{\"v\":1,"]) return 0;
+static NSRegularExpression *zoneRegex(void) {
     static NSRegularExpression *re;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         re = [NSRegularExpression regularExpressionWithPattern:
             @"\\{\"x\":([0-9.]+),\"y\":([0-9.]+),\"w\":([0-9.]+),\"h\":([0-9.]+),\"key\":(\\d{1,3})(,\"hold\":true)?\\}" options:0 error:nil];
     });
+    return re;
+}
+
+static int zoneCode(NSString *json, double fx, double fy) {
+    if (![json hasPrefix:@"{\"v\":1,"]) return 0;
+    NSRegularExpression *re = zoneRegex();
     __block int code = 0;
     [re enumerateMatchesInString:json options:0 range:NSMakeRange(0, json.length) usingBlock:^(NSTextCheckingResult *m, NSMatchingFlags flags, BOOL *stop) {
         double v[4];
@@ -45,6 +50,20 @@ static int zoneCode(NSString *json, double fx, double fy) {
         }
     }];
     return code;
+}
+
+NSArray<NSValue *> *HanaTabPagerRects(void) {
+    NSMutableArray<NSValue *> *rects = [NSMutableArray new];
+    NSString *json = zonesJson();
+    if (![json hasPrefix:@"{\"v\":1,"]) return rects;
+    [zoneRegex() enumerateMatchesInString:json options:0 range:NSMakeRange(0, json.length) usingBlock:^(NSTextCheckingResult *m, NSMatchingFlags flags, BOOL *stop) {
+        int key = [json substringWithRange:[m rangeAtIndex:5]].intValue;
+        if (key != GLFW_KEY_F24 && key != GLFW_KEY_F25) return;
+        double v[4];
+        for (int i = 0; i < 4; i++) v[i] = [json substringWithRange:[m rangeAtIndex:i + 1]].doubleValue;
+        [rects addObject:[NSValue valueWithCGRect:CGRectMake(v[0], v[1], v[2], v[3])]];
+    }];
+    return rects;
 }
 
 int HanaHudTouchHit(CGFloat fx, CGFloat fy) {
