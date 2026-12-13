@@ -456,10 +456,27 @@ static void *ProgressObserverContext = &ProgressObserverContext;
 // 앱 안 JIT 가 실패했을 때 이유를 띄울 대기 창
 static __weak UIAlertController *hanaJITAlert;
 
+// 하나월드: 앱 안 JIT 를 켜고, 실패하면 쉬운 안내를 띄운 채 3초 뒤 다시 시도한다(StikDebug 로 넘기지 않음).
+- (void)hanaTryJIT:(NSString *)script {
+    __weak typeof(self) weakSelf = self;
+    [HanaBuiltInJIT enableForPID:getpid() scriptBase64:script completion:^(BOOL ok, NSString *message) {
+        if (ok || isJITEnabled(false)) return;
+        // 10.7.0.1 연결 시간 초과 = 뒤에 남은 SideStore·StikDebug 가 통로를 잡고 있음(12-13·12-14 실기기)
+        BOOL blocked = [message containsString:@"10.7.0.1"] || [message containsString:@"Timed out"];
+        hanaJITAlert.message = blocked
+            ? @"빠른 실행(JIT) 연결이 막혔어요.\n\n앱 전환 화면에서 SideStore·StikDebug 같은 다른 JIT 앱을 위로 밀어 닫아 주세요. WireGuard 의 HanaWorldJIT 는 켜 두세요.\n\n닫으면 저절로 다시 연결해요."
+            : [NSString stringWithFormat:@"빠른 실행(JIT)을 켜지 못했어요.\n%@\n\n잠시 뒤 저절로 다시 시도해요.", message];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (!isJITEnabled(false)) [weakSelf hanaTryJIT:script];
+        });
+    }];
+}
+
 - (void)invokeAfterJITEnabled:(void(^)(void))handler {
     localVersionList = remoteVersionList = nil;
     BOOL hasTrollStoreJIT = getEntitlementValue(@"jb.pmap_cs.custom_trust");
     BOOL isLiveContainer = getenv("LC_HOME_PATH") != NULL;
+    NSString *hanaWhy = nil; // 앱 안 JIT 를 못 쓰는 이유(있으면 대기 창에 보임)
 
     if (isJITEnabled(false)) {
         [ALTServerManager.sharedManager stopDiscovering];
@@ -485,13 +502,11 @@ static __weak UIAlertController *hanaJITAlert;
             scriptDataString = [@"&script-data=" stringByAppendingString:scriptBase64];
         }
         NSURL *stikURL = [NSURL URLWithString:[NSString stringWithFormat:@"stikjit://enable-jit?bundle-id=%@&pid=%d%@", NSBundle.mainBundle.bundleIdentifier, getpid(), scriptDataString]];
-        // 하나월드: 도우미와 페어링 파일이 있으면 앱 안에서 켠다. 실패하면 이유를 보이고 StikDebug 로 넘긴다.
-        if (!HanaBuiltInJIT.unavailableReason && scriptBase64.length) {
-            [HanaBuiltInJIT enableForPID:getpid() scriptBase64:scriptBase64 completion:^(BOOL ok, NSString *message) {
-                if (ok || isJITEnabled(false)) return;
-                hanaJITAlert.message = message;
-                [UIApplication.sharedApplication openURL:stikURL options:@{} completionHandler:nil];
-            }];
+        // 하나월드: 앱 안 JIT 가 되는 기기면 앱 안에서만 켠다. 도우미·페어링 파일이 없으면 그 이유를 대기 창에 보인다.
+        // 앱 안 JIT 를 못 쓰는 기기(스크립트 없음)만 StikDebug 로 넘긴다.
+        if (scriptBase64.length) {
+            hanaWhy = HanaBuiltInJIT.unavailableReason;
+            if (!hanaWhy) [self hanaTryJIT:scriptBase64];
         } else {
             [UIApplication.sharedApplication openURL:stikURL options:@{} completionHandler:nil];
         }
@@ -503,7 +518,7 @@ static __weak UIAlertController *hanaJITAlert;
     self.progressText.text = localize(@"launcher.wait_jit.title", nil);
 
     UIAlertController* alert = hanaJITAlert = [UIAlertController alertControllerWithTitle:localize(@"launcher.wait_jit.title", nil)
-        message:hasTrollStoreJIT ? localize(@"launcher.wait_jit_trollstore.message", nil) : localize(@"launcher.wait_jit.message", nil)
+        message:hanaWhy ?: (hasTrollStoreJIT ? localize(@"launcher.wait_jit_trollstore.message", nil) : localize(@"launcher.wait_jit.message", nil))
         preferredStyle:UIAlertControllerStyleAlert];
 /* TODO:
     UIAlertAction *cancel = [UIAlertAction actionWithTitle:localize(@"Cancel", nil) style:UIAlertActionStyleCancel handler:^{
