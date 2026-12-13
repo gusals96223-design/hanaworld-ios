@@ -1,3 +1,4 @@
+#import "HanaBuiltInJIT.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "authenticator/BaseAuthenticator.h"
 #import "AFNetworking.h"
@@ -445,6 +446,9 @@ static void *ProgressObserverContext = &ProgressObserverContext;
     });
 }
 
+// 앱 안 JIT 가 실패했을 때 이유를 띄울 대기 창
+static __weak UIAlertController *hanaJITAlert;
+
 - (void)invokeAfterJITEnabled:(void(^)(void))handler {
     localVersionList = remoteVersionList = nil;
     BOOL hasTrollStoreJIT = getEntitlementValue(@"jb.pmap_cs.custom_trust");
@@ -464,11 +468,23 @@ static void *ProgressObserverContext = &ProgressObserverContext;
         return;
     } else if (@available(iOS 17.4, *)) {
         NSString *scriptDataString = @"";
+        NSString *scriptBase64 = @"";
         if(DeviceHasJITFlags(JIT_FLAG_FORCE_MIRRORED | JIT_FLAG_HAS_TXM)) {
             NSData *scriptData = [NSData dataWithContentsOfFile:[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"UniversalJIT26.js"]];
-            scriptDataString = [@"&script-data=" stringByAppendingString:[scriptData base64EncodedStringWithOptions:0]];
+            scriptBase64 = [scriptData base64EncodedStringWithOptions:0];
+            scriptDataString = [@"&script-data=" stringByAppendingString:scriptBase64];
         }
-        [UIApplication.sharedApplication openURL:[NSURL URLWithString:[NSString stringWithFormat:@"stikjit://enable-jit?bundle-id=%@&pid=%d%@", NSBundle.mainBundle.bundleIdentifier, getpid(), scriptDataString]] options:@{} completionHandler:nil];
+        NSURL *stikURL = [NSURL URLWithString:[NSString stringWithFormat:@"stikjit://enable-jit?bundle-id=%@&pid=%d%@", NSBundle.mainBundle.bundleIdentifier, getpid(), scriptDataString]];
+        // 하나월드: 도우미와 페어링 파일이 있으면 앱 안에서 켠다. 실패하면 이유를 보이고 StikDebug 로 넘긴다.
+        if (!HanaBuiltInJIT.unavailableReason && scriptBase64.length) {
+            [HanaBuiltInJIT enableForPID:getpid() scriptBase64:scriptBase64 completion:^(BOOL ok, NSString *message) {
+                if (ok || isJITEnabled(false)) return;
+                hanaJITAlert.message = message;
+                [UIApplication.sharedApplication openURL:stikURL options:@{} completionHandler:nil];
+            }];
+        } else {
+            [UIApplication.sharedApplication openURL:stikURL options:@{} completionHandler:nil];
+        }
     } else {
         // Assuming 16.7-17.3.1. SideStore still lacks this URL scheme at the time of writing, so it only jumps to SideStore.
         [UIApplication.sharedApplication openURL:[NSURL URLWithString:[NSString stringWithFormat:@"sidestore://sidejit-enable?pid=%d", getpid()]] options:@{} completionHandler:nil];
@@ -476,7 +492,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
 
     self.progressText.text = localize(@"launcher.wait_jit.title", nil);
 
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:localize(@"launcher.wait_jit.title", nil)
+    UIAlertController* alert = hanaJITAlert = [UIAlertController alertControllerWithTitle:localize(@"launcher.wait_jit.title", nil)
         message:hasTrollStoreJIT ? localize(@"launcher.wait_jit_trollstore.message", nil) : localize(@"launcher.wait_jit.message", nil)
         preferredStyle:UIAlertControllerStyleAlert];
 /* TODO:

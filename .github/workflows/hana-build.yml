@@ -22,6 +22,28 @@ jobs:
       - name: Tools
         run: brew install ldid make
 
+      # 하나월드 앱 안 JIT: StikJIT(MPL-2.0) + em_proxy(AGPL-3.0) 를 도우미 확장에 넣는다.
+      # 커밋을 못 박아 같은 소스로만 빌드한다. 결과는 build-jit/ → Makefile payload 가 앱에 복사.
+      - name: Build built-in JIT helper
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          rustup target add aarch64-apple-ios
+          ROOT="$PWD"; mkdir -p build-jit/emproxy-include
+          git clone -q https://github.com/StikDebug/StikJIT "$RUNNER_TEMP/StikJIT"
+          git -C "$RUNNER_TEMP/StikJIT" checkout -q a9ccad90c7a8cb547f77ff338890e6633a65ac43
+          (cd "$RUNNER_TEMP/StikJIT" && xcodegen -q && xcodebuild -quiet -project StikJIT.xcodeproj -target StikJIT -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO SYMROOT="$RUNNER_TEMP/stik-out" build)
+          cp -R "$RUNNER_TEMP/stik-out/Release-iphoneos/StikJIT.framework" build-jit/
+          git clone -q https://github.com/SideStore/em_proxy "$RUNNER_TEMP/em_proxy"
+          git -C "$RUNNER_TEMP/em_proxy" checkout -q 6e117e140ca7cff4ff106bdefa18147552a0e592
+          (cd "$RUNNER_TEMP/em_proxy" && IPHONEOS_DEPLOYMENT_TARGET=17.4 cargo build --locked --release --target aarch64-apple-ios)
+          cp "$RUNNER_TEMP/em_proxy/target/aarch64-apple-ios/release/libem_proxy.a" build-jit/
+          cp "$RUNNER_TEMP/em_proxy/include/EMProxy/"* build-jit/emproxy-include/
+          (cd HanaJITHelper && xcodegen -q && xcodebuild -quiet -project HanaJITHelper.xcodeproj -target HanaJITHelper -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO SYMROOT="$RUNNER_TEMP/helper-out" build)
+          cp -R "$RUNNER_TEMP/helper-out/Release-iphoneos/HanaJITHelper.appex" build-jit/
+          ls -la build-jit build-jit/HanaJITHelper.appex
+
       - name: Build ipa (slimmed = no bundled JRE, sideload entitlements)
         run: |
           export PATH="$(brew --prefix)/opt/make/libexec/gnubin:$PATH"

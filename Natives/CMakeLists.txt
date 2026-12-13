@@ -99,6 +99,7 @@ add_executable(AngelAuraAmethyst
   main.m
   main_hook.m
   JavaLauncher.m
+  HanaBuiltInJIT.m
   external/fishhook/fishhook.c
   UIKit+hook.m
 

@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// HanaWorld 내장 JIT 도우미. 구조는 Madeira(willfaust/Madeira, GPL-3.0) 의
+// MadeiraJITHelper 를 따랐다. 하나월드 앱이 NSExtension 사설 API 로 이 확장을 띄우고,
+// 요청 하나(userInfo 사전)마다 답 하나를 돌려준다.
+//
+// 디버거가 붙는 동안 호스트 앱은 멈추므로, WireGuard 루프백 터널(em_proxy)은
+// 호스트가 아니라 이 확장 안에서 돌린다.
+
+import Foundation
+import StikJIT
+import EMProxy
+
+private enum Work {
+    static let queue = DispatchQueue(label: "world.hana.jit-helper")
+    static var proxyStarted = false
+
+    static func fail(_ code: Int, _ message: String) -> NSError {
+        NSError(domain: "HanaJITHelper", code: code, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    /// WireGuard 앱이 127.0.0.1:51820 으로 붙어 오면 10.7.0.1 이 이 기기 자신이 된다.
+    static func startProxy() throws {
+        if !proxyStarted {
+            let rc = start_emotional_damage("127.0.0.1:51820")
+            // -4 = 이미 누가 그 포트를 잡음(예: SideStore 가 켜 둔 em_proxy). 그 터널을 같이 쓴다.
+            guard rc == 0 || rc == -4 else { throw fail(10, "em_proxy 시작 실패(\(rc))") }
+            proxyStarted = rc == 0
+        }
+    }
+
+    static func handle(_ info: [AnyHashable: Any]) -> [String: Any] {
+        let manager = FileManager.default
+        let root = manager.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("StikJIT", isDirectory: true)
+        let paths = DDIPaths.default(in: root)
+        do {
+            try manager.createDirectory(at: root, withIntermediateDirectories: true)
+            guard let pairing = info["pairing"] as? Data, !pairing.isEmpty else {
+                throw fail(1, "페어링 파일이 없어요.")
+            }
+            let pairingURL = root.appendingPathComponent("pairing-\(UUID().uuidString).plist")
+            try pairing.write(to: pairingURL, options: .atomic)
+            defer { try? manager.removeItem(at: pairingURL) }
+
+            try startProxy()
+
+            guard let pid = (info["pid"] as? NSNumber)?.int32Value,
+                  let script = info["script"] as? String, !script.isEmpty else {
+                throw fail(2, "대상 프로세스나 JIT 스크립트가 없어요.")
+            }
+            do {
+                try enable(pid, pairingURL, paths, script)
+            } catch {
+                // 다른 준비가 먼저 DDI 를 올린 경우 한 번만 다시 (Madeira 와 같은 처리).
+                guard error.localizedDescription.contains("cryptex already exists"),
+                      (try? StikJIT.isDDIMounted(pairingFile: pairingURL)) == true else { throw error }
+                try enable(pid, pairingURL, paths, script)
+            }
+            return ["ok": true, "message": "JIT 켜짐"]
+        } catch {
+            return ["ok": false, "message": error.localizedDescription]
+        }
+    }
+
+    static func enable(_ pid: Int32, _ pairing: URL, _ paths: DDIPaths, _ script: String) throws {
+        // 터널은 방금 열었을 수 있어 WireGuard 앱의 다음 핸드셰이크(보통 5초 안)까지 넉넉히 기다린다.
+        // (em_proxy 헤더의 test_emotional_damage 는 lib.rs 에 구현이 없어 쓰지 않는다.)
+        try StikJIT.enableJIT(targetPID: pid, pairingFile: pairing, ddiPaths: paths,
+                              configuration: StikJIT.Configuration(connectionTimeout: 12),
+                              script: .customBase64(script), forceScript: true,
+                              preparationProgress: { NSLog("[HanaJIT] prepare: %@", String(describing: $0)) },
+                              progress: { NSLog("[HanaJIT] %@", $0) })
+    }
+}
+
+/// 요청은 첫 입력 항목의 userInfo: pairing(Data) · pid(Number) · script(base64 String).
+/// 답은 userInfo ok(Bool) · message(String). enable 은 스크립트가 디버거를 뗄 때 끝난다.
+@objc(HanaJITHelperHandler)
+final class HanaJITHelperHandler: NSObject, NSExtensionRequestHandling {
+    func beginRequest(with context: NSExtensionContext) {
+        let info = (context.inputItems.first as? NSExtensionItem)?.userInfo ?? [:]
+        Work.queue.async {
+            let item = NSExtensionItem()
+            item.userInfo = Work.handle(info)
+            context.completeRequest(returningItems: [item], completionHandler: nil)
+        }
+    }
+}
