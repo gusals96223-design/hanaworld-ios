@@ -5,7 +5,7 @@
 @interface HanaRefresh : NSObject
 // 이 앱이 열리는 마지막 날(알 수 없으면 nil).
 + (NSDate *)expiryDate;
-// 앱 시작 때: 남은 날이 3일 이하면 알아서 연장한다(처음이면 애플 계정을 묻는다).
+// 앱 시작 때: 계정이 없으면 처음 한 번 묻고 바로 연장, 있으면 남은 날이 3일 이하일 때 알아서 연장한다.
 + (void)checkAtLaunch;
 // 메뉴 '앱 기간 연장' 버튼.
 + (void)runManually;

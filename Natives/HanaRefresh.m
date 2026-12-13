@@ -11,6 +11,7 @@ void hana_refresh_free(char *s);
 
 static NSString *const kService = @"kr.hanaworld.refresh";
 static NSString *const kExpiresKey = @"HanaRefreshExpires";
+static NSString *const kAskedKey = @"HanaRefreshAsked";
 static BOOL running;
 
 @implementation HanaRefresh
@@ -148,8 +149,15 @@ static char *askCode(void *ctx, const char *paramsJSON) {
 #pragma mark 연장
 
 + (void)checkAtLaunch {
+    // 처음 켤 때 한 번 애플 계정을 받아 두면, 그 뒤엔 남은 날이 3일 아래로 줄 때마다 켤 때 알아서 연장한다.
+    if (!self.savedAccount) {
+        if ([NSUserDefaults.standardUserDefaults boolForKey:kAskedKey]) return;
+        [NSUserDefaults.standardUserDefaults setBool:YES forKey:kAskedKey];
+        [self askAccountThen:^{ [self run]; }];
+        return;
+    }
     NSDate *exp = self.expiryDate;
-    if (!exp || [exp timeIntervalSinceNow] > 3 * 86400) return;
+    if (exp && [exp timeIntervalSinceNow] > 3 * 86400) return;
     [self run];
 }
 
@@ -207,16 +215,18 @@ static char *askCode(void *ctx, const char *paramsJSON) {
     }
     NSString *step = res[@"step"], *err = res[@"error"] ?: @"";
     if ([step isEqualToString:@"cancel"]) return;
+    // 사용자가 화면 글을 그대로 알려 줄 수 있게 원인 한 줄을 붙인다.
+    NSString *detail = [NSString stringWithFormat:@"\n\n(%@: %@)", step ?: @"?", err.length > 160 ? [err substringToIndex:160] : err];
     if ([step isEqualToString:@"auth"]) {
         [self forgetAccount];
-        [self alert:@"애플 로그인 실패" message:@"이메일이나 비밀번호가 맞지 않아요.\n'앱 기간 연장'을 다시 눌러 넣어 주세요."];
+        [self alert:@"애플 로그인 실패" message:[@"이메일이나 비밀번호가 맞지 않아요.\n'앱 기간 연장'을 다시 눌러 넣어 주세요." stringByAppendingString:detail]];
     } else if ([err containsString:@"not found"]) {
-        [self alert:@"연장할 수 없어요" message:@"이 앱을 설치한 애플 계정과 다른 계정이에요.\n설치할 때 쓴 계정으로 다시 넣거나, PC 설치기로 한 번 다시 설치해 주세요."];
+        [self alert:@"연장할 수 없어요" message:[@"이 앱을 설치한 애플 계정과 다른 계정이에요.\n설치할 때 쓴 계정으로 다시 넣거나, PC 설치기로 한 번 다시 설치해 주세요." stringByAppendingString:detail]];
         [self forgetAccount];
     } else if ([step isEqualToString:@"device"]) {
-        [self alert:@"연장하지 못했어요" message:@"WireGuard 앱에서 HanaWorld 연결이 켜져 있는지 보고 다시 눌러 주세요."];
+        [self alert:@"연장하지 못했어요" message:[@"WireGuard 앱에서 HanaWorld 연결이 켜져 있는지 보고 다시 눌러 주세요." stringByAppendingString:detail]];
     } else {
-        [self alert:@"연장하지 못했어요" message:@"인터넷 연결을 확인하고 '앱 기간 연장'을 다시 눌러 주세요."];
+        [self alert:@"연장하지 못했어요" message:[@"인터넷 연결을 확인하고 '앱 기간 연장'을 다시 눌러 주세요." stringByAppendingString:detail]];
     }
 }
 
