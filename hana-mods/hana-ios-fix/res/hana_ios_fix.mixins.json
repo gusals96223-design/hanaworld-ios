@@ -1,0 +1,8 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "hana.iosfix.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": ["ShowdownFsMixin", "OnePcMixin"],
+  "injectors": { "defaultRequire": 0 }
+}

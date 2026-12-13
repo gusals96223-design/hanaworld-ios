@@ -279,6 +279,13 @@ static void applyOptions(NSString *game) {
 
     // 자바 옵션: 하나 모드가 휴대폰 화면(FOLD6 = 안드로이드 '높음' 등급)으로 알아보게, 화면 60Hz, 메모리 3 GB(아이폰 16 Pro 에서 확인한 값)
     NSString *args = getPrefObject(@"java.java_args") ?: @"";
+    // 저장된 -Duser.dir=<절대 경로> 는 뺀다: 7일마다 다시 넣으면 앱 폴더 경로가 바뀌어 Fabric 이 옛 경로에 못 써서 바로 꺼진다(JavaLauncher 가 맞는 값을 늘 넣음)
+    NSString *noUserDir = [args stringByReplacingOccurrencesOfString:@"-Duser\\.dir=\\S*" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, args.length)];
+    if (![noUserDir isEqualToString:args]) {
+        args = [[[noUserDir componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet]
+            filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]] componentsJoinedByString:@" "];
+        setPrefObject(@"java.java_args", args);
+    }
     if (![args containsString:@"-Dhanaworld.mobile=true"])
         setPrefObject(@"java.java_args", [[args stringByAppendingString:@" -Dhanaworld.mobile=true -Dhanaworld.mobile.device=FOLD6 -Dhanaworld.mobile.dppx=3.0000 -Dhanaworld.dpPx=3.0000"]
             stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
@@ -306,6 +313,28 @@ static void seedServers(NSString *game) {
 }
 
 #pragma mark 공개 함수
+
+// iOS 에서만 필요한 고침(서버 모드팩 밖이라 매번 다시 맞춘다):
+// hana-ios-fix = Showdown toRealPath·OnePc ProcessHandle·Narrator 예외 클래스, ModernFix 내레이터 믹스인은 text2speech 를 찾다 죽어서 끈다.
+static void installIosFixes(NSString *game) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *bundledDir = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"hana/mods"];
+    NSString *modsDir = [game stringByAppendingPathComponent:@"mods"];
+    for (NSString *jar in [fm contentsOfDirectoryAtPath:bundledDir error:nil]) {
+        if (![jar hasSuffix:@".jar"]) continue;
+        NSString *from = [bundledDir stringByAppendingPathComponent:jar], *to = [modsDir stringByAppendingPathComponent:jar];
+        if ([[NSData dataWithContentsOfFile:to] isEqualToData:[NSData dataWithContentsOfFile:from]]) continue;
+        [fm removeItemAtPath:to error:nil];
+        if (![fm copyItemAtPath:from toPath:to error:nil]) HANA_FAIL(@"아이폰용 고침 모드를 넣지 못했어요. 휴대폰 저장 공간을 확인해 주세요.");
+    }
+    NSString *mfPath = [game stringByAppendingPathComponent:@"config/modernfix-mixins.properties"];
+    NSString *mfLine = @"mixin.feature.suppress_narrator_stacktrace=false";
+    NSMutableArray *mf = [[readText(mfPath) ?: @"" componentsSeparatedByString:@"\n"] mutableCopy];
+    NSUInteger at = [mf indexOfObjectPassingTest:^BOOL(NSString *l, NSUInteger i, BOOL *stop) { return [l hasPrefix:@"mixin.feature.suppress_narrator_stacktrace="]; }];
+    if (at == NSNotFound) [mf addObject:mfLine]; else if (![mf[at] isEqualToString:mfLine]) mf[at] = mfLine; else return;
+    ensureDir(mfPath.stringByDeletingLastPathComponent);
+    writeText(mfPath, [mf componentsJoinedByString:@"\n"]);
+}
 
 void HanaSeedProfile(void) {
     NSString *versionDir = [NSString stringWithFormat:@"%s/versions/%@", getenv("GAME_DIR"), HanaVersionId];
@@ -460,6 +489,7 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
             [fm removeItemAtPath:[aside stringByAppendingPathComponent:jar] error:nil];
             [fm moveItemAtPath:from toPath:[aside stringByAppendingPathComponent:jar] error:nil];
         }
+        installIosFixes(game);   // 위 정리 뒤에 넣어야 옆 폴더로 밀려나지 않는다
         writeText([game stringByAppendingPathComponent:@"hana/sync-state.json"], jsonText(@{@"serial": @(serial), @"rev": manifest[@"rev"] ?: @""}));
         writeText([game stringByAppendingPathComponent:@"hana/manifest.json"], [[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding]);
         writeText(statePath, jsonText(@{@"issued": @(issued), @"serial": @(serial), @"files": paths.allObjects}));

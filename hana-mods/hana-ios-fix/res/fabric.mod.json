@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "hana_ios_fix",
+  "version": "1.0.0",
+  "name": "Hana iOS Fix",
+  "description": "아이폰에서 Cobblemon 전투 엔진 파일 검사가 막히는 것을 고친다.",
+  "environment": "*",
+  "mixins": ["hana_ios_fix.mixins.json"],
+  "depends": { "fabricloader": ">=0.15.0", "cobblemon": "*" }
+}
