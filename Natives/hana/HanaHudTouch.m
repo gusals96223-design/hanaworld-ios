@@ -103,6 +103,18 @@ NSString *HanaScreenKind(void) {
     return kind;
 }
 
+NSString *HanaImeSignal(void) {
+    static NSDate *since, *stamp;
+    if (!since) since = [NSDate dateWithTimeIntervalSinceNow:-1];
+    NSString *path = [HanaGameDirectory() stringByAppendingPathComponent:@"hana/mobile-ime.txt"];
+    NSDate *date = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil].fileModificationDate;
+    if (!date || [date compare:since] == NSOrderedAscending || [date isEqual:stamp]) return nil;
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if (!text) return nil;   // 바꿔치기하는 순간이면 다음 차례에 다시
+    stamp = date;
+    return [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
 BOOL HanaScreenHidesControls(NSString *kind) {
     return [kind isEqualToString:@"battle"] || [kind isEqualToString:@"loading"] || [kind isEqualToString:@"menu"];
 }

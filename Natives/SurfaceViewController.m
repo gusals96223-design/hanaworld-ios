@@ -115,6 +115,7 @@ static GameSurfaceView* pojavWindow;
     [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
         NSString *kind = HanaScreenKind();
         if (!weakSelf) { [timer invalidate]; return; }
+        [weakSelf hanaFollowIme:kind];
         BOOL pager = HanaTabPagerRects().count > 0;
         if ([kind isEqualToString:hanaScreenKind] && pager == hanaTabPager) return;
         hanaScreenKind = kind;
@@ -406,6 +407,29 @@ static GameSurfaceView* pojavWindow;
         --windowHeight;
     }
     CallbackBridge_nativeSendScreenSize(windowWidth, windowHeight);
+}
+
+// 12-13 사용자 "키보드 안사라짐": 원판은 키보드를 단추로만 여닫는다. 안드로이드 HanaScreenState 처럼 코어 신호를 따른다 —
+// 입력 칸을 누르면(mobile-ime "1", 누를 때마다 숫자가 바뀜) 연다. 채팅을 보내고 게임으로 돌아오거나 하나 화면 · 대전 · 로딩으로 바뀌면 닫는다.
+// 화면이 그대로인 동안 단추로 연 키보드는 건드리지 않는다.
+- (void)hanaFollowIme:(NSString *)kind {
+    static BOOL imeOpened;   // 신호로 내가 연 키보드인지(채팅 단추로 연 키보드는 신호 "0" 에 닫지 않음 — 안드로이드와 같음)
+    NSString *ime = HanaImeSignal();
+    if ([ime hasPrefix:@"1"]) {
+        if (!self.inputTextField.isFirstResponder) {
+            [self.inputTextField becomeFirstResponder];
+            self.inputTextField.text = @" ";   // 원판 키보드 단추와 같은 지울 수 없는 빈칸
+        }
+        imeOpened = YES;
+        return;
+    }
+    BOOL closes = ime && imeOpened;
+    if (ime) imeOpened = NO;
+    if (![kind isEqualToString:hanaScreenKind] && ([kind isEqualToString:@"game"] || [kind isEqualToString:@"hana"] || [kind isEqualToString:@"battle"] || [kind isEqualToString:@"loading"])) closes = YES;
+    if (closes && self.inputTextField.isFirstResponder) {
+        [self.inputTextField resignFirstResponder];
+        self.inputTextField.alpha = 1.0f;
+    }
 }
 
 - (void)updateControlHiddenState:(BOOL)hide {
@@ -1074,7 +1098,8 @@ static CGPoint hanaStart;
             CGPoint p = [touch locationInView:self.surfaceView];
             CGSize size = self.surfaceView.bounds.size;
             int code = size.width > 0 && size.height > 0 ? HanaHudTouchHit(p.x / size.width, p.y / size.height) : 0;
-            if (code) { hanaTouch = touch; hanaCode = code; hanaStart = p; HanaHudTouchSend(code, YES); continue; }
+            // 12-13 사용자 "접속자 탭 다음 안눌림 2 페이지 이상으로 안넘어감": 앞 터치가 남긴 클릭 표시로 같은 탭이 우클릭(아이템 사용)까지 보내 명단이 닫히고 0쪽부터 다시 열리던 것 — 하나 구역 탭은 클릭이 아니다.
+            if (code) { self.shouldTriggerClick = NO; hanaTouch = touch; hanaCode = code; hanaStart = p; HanaHudTouchSend(code, YES); continue; }
         }
         CGPoint locationInView = [touch locationInView:self.rootView];
         CGFloat screenScale = [[UIScreen mainScreen] scale];
