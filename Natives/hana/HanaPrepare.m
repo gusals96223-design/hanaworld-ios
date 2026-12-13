@@ -277,7 +277,7 @@ static void applyOptions(NSString *game) {
     if (at == NSNotFound) [hud insertObject:minimap atIndex:0]; else hud[at] = minimap;
     writeText(hudPath, [hud componentsJoinedByString:@"\n"]);
 
-    // 자바 옵션: 하나 모드가 휴대폰 화면(FOLD6 = 안드로이드 '높음' 등급)으로 알아보게, 화면 60Hz, 메모리 3 GB(아이폰 16 Pro 에서 확인한 값)
+    // 자바 옵션: 하나 모드가 휴대폰 화면(FOLD6 = 안드로이드 '높음' 등급)으로 알아보게, 화면 60Hz, 메모리는 아래(기기 램에 따라)
     NSString *args = getPrefObject(@"java.java_args") ?: @"";
     // 저장된 -Duser.dir=<절대 경로> 는 뺀다: 7일마다 다시 넣으면 앱 폴더 경로가 바뀌어 Fabric 이 옛 경로에 못 써서 바로 꺼진다(JavaLauncher 가 맞는 값을 늘 넣음)
     NSString *noUserDir = [args stringByReplacingOccurrencesOfString:@"-Duser\\.dir=\\S*" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, args.length)];
@@ -293,7 +293,8 @@ static void applyOptions(NSString *game) {
     if (![env containsString:@"HANA_REFRESH_HZ="])
         setPrefObject(@"java.env_variables", [[env stringByAppendingString:@" HANA_REFRESH_HZ=60"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
     setPrefObject(@"java.auto_ram", @NO);
-    setPrefObject(@"java.allocated_memory", @3072);
+    // 램 8GB 폰(16 Pro 등)은 3 GB, 6GB 폰은 안드로이드 Note20 등급처럼 2 GB(3 GB 는 iOS 메모리 한도에 닿을 수 있음, 실기기 미확인)
+    setPrefObject(@"java.allocated_memory", NSProcessInfo.processInfo.physicalMemory > (7ULL << 30) ? @3072 : @2048);
 }
 
 // servers.dat 에 '하나월드' 한 줄(없을 때만). NBT: 이름 없는 묶음 > servers 목록 > {name, ip, acceptTextures}
