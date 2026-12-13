@@ -223,6 +223,7 @@ static GameSurfaceView* pojavWindow;
     self.swipeableButtons = [[NSMutableArray alloc] init];
 
     [KeyboardInput initKeycodeTable];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(hanaKeyboardFrame:) name:UIKeyboardWillChangeFrameNotification object:nil];
     self.mouseConnectCallback = [[NSNotificationCenter defaultCenter] addObserverForName:GCMouseDidConnectNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
         NSLog(@"Input: Mouse connected!");
         GCMouse* mouse = note.object;
@@ -412,10 +413,40 @@ static GameSurfaceView* pojavWindow;
 // 12-13 사용자 "키보드 안사라짐": 원판은 키보드를 단추로만 여닫는다. 안드로이드 HanaScreenState 처럼 코어 신호를 따른다 —
 // 입력 칸을 누르면(mobile-ime "1", 누를 때마다 숫자가 바뀜) 연다. 채팅을 보내고 게임으로 돌아오거나 하나 화면 · 대전 · 로딩으로 바뀌면 닫는다.
 // 화면이 그대로인 동안 단추로 연 키보드는 건드리지 않는다.
+// 12-14 사용자 "채팅 칠때 채팅창 올라가서 채팅 보기 편하게": 폰 채팅 판(코어 화면 종류 menu)에서 키보드가 뜨면 화면을 키보드 높이만큼 올린다
+// (안드로이드 keyboardPanning 과 같은 방식). 터치는 rootView 기준 좌표라 함께 옮겨진다. 다른 창은 입력 칸 자리가 제각각이라 그대로 둔다.
+- (void)hanaKeyboardFrame:(NSNotification *)note {
+    CGRect kb = [self.view convertRect:[note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue] fromView:nil];
+    CGFloat lift = CGRectIntersectsRect(kb, self.view.bounds) && [HanaScreenKind() isEqualToString:@"menu"]
+        ? MAX(0, CGRectGetMaxY(self.view.bounds) - CGRectGetMinY(kb)) : 0;
+    [UIView animateWithDuration:[note.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue] animations:^{
+        CGAffineTransform t = self.rootView.transform;   // 옆 메뉴가 쓰는 축소(a·d)는 그대로 두고 세로 이동만 바꾼다
+        t.ty = -lift;
+        self.rootView.transform = t;
+    }];
+}
+
+// 12-14 사용자 "다른곳 클릭하면 키보드도 내려가게": 키보드가 떠 있을 때 화면을 누르면 닫는다(누른 것은 게임에도 그대로 간다).
+// 입력 칸을 누른 것이면 코어가 mobile-ime "1" 을 적으므로, 잠깐 기다려 그 신호가 오면 닫지 않는다.
+static CFTimeInterval hanaImePulseAt;
+- (void)hanaCloseKeyboardSoon {
+    CFTimeInterval tap = CACurrentMediaTime();
+    __weak SurfaceViewController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SurfaceViewController *s = weakSelf;
+        if (!s || !s.inputTextField.isFirstResponder) return;
+        [s hanaFollowIme:hanaScreenKind];   // 그 사이 온 신호를 먼저 읽는다
+        if (hanaImePulseAt >= tap || !s.inputTextField.isFirstResponder) return;
+        [s.inputTextField resignFirstResponder];
+        s.inputTextField.alpha = 1.0f;
+    });
+}
+
 - (void)hanaFollowIme:(NSString *)kind {
     static BOOL imeOpened;   // 신호로 내가 연 키보드인지(채팅 단추로 연 키보드는 신호 "0" 에 닫지 않음 — 안드로이드와 같음)
     NSString *ime = HanaImeSignal();
     if ([ime hasPrefix:@"1"]) {
+        hanaImePulseAt = CACurrentMediaTime();
         if (!self.inputTextField.isFirstResponder) {
             [self.inputTextField becomeFirstResponder];
             self.inputTextField.text = @" ";   // 원판 키보드 단추와 같은 지울 수 없는 빈칸
@@ -1089,6 +1120,7 @@ static CGPoint hanaStart;
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event
 {
     [super touchesBegan:touches withEvent:event];
+    if (self.inputTextField.isFirstResponder) [self hanaCloseKeyboardSoon];
     int i = 0;
     for (UITouch *touch in touches) {
         if (touch.type == UITouchTypeIndirectPointer) {
