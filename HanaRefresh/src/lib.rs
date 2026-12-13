@@ -176,7 +176,7 @@ async fn run(req: Req, cb: Cb) -> Result<i64, (&'static str, String)> {
             let prov = TcpProvider { addr, scope_id: None, pairing_file: pairing.clone(), label: "HanaRefresh".to_string() };
             match MisagentClient::connect(&prov).await {
                 Ok(mut mis) => break mis.install(bytes.clone()).await,
-                Err(e) => last = e.to_string(),
+                Err(e) => last = format!("{e:?}"), // Debug: io 오류 종류(거절·도달 불가·끊김)까지 보이게
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
@@ -188,7 +188,7 @@ async fn run(req: Req, cb: Cb) -> Result<i64, (&'static str, String)> {
     let port = if started { String::new() } else { format!(" (51830 busy {rc})") };
     match res {
         Ok(Ok(())) => Ok(expires),
-        Ok(Err(e)) => Err(("device", format!("{e}{port}"))),
+        Ok(Err(e)) => Err(("device", format!("{e:?}{port}"))),
         Err(_) => Err(("device", format!("timeout {last}{port}"))),
     }
 }
