@@ -7,3 +7,10 @@ int HanaHudTouchHit(CGFloat fx, CGFloat fy);
 
 // 누를 때(down=YES) · 뗄 때(down=NO) 부른다. 핫바 · 누르는 동안 구역은 누르는 순간, 톡 구역은 뗄 때 키를 보낸다.
 void HanaHudTouchSend(int code, BOOL down);
+
+// 지금 화면 종류 — 코어(MobileHud.screenKind)가 <게임 폴더>/hana/mobile-screen.txt 에 적는 한 단어(game · battle · loading · menu · hana · screen).
+// 이번 실행에서 처음 부른 뒤에 쓰인 것만 믿는다(지난 실행에 남은 값으로 단추가 숨은 채 시작하지 않게). 없으면 "".
+NSString *HanaScreenKind(void);
+
+// 안드로이드 HanaScreenState.hidesControls 와 같은 규칙: 대전 · 로딩 · + 메뉴/폰 채팅 판이면 터치 단추를 전부 숨긴다.
+BOOL HanaScreenHidesControls(NSString *kind);

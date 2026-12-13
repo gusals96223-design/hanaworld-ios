@@ -27,6 +27,10 @@
 
 #include <dlfcn.h>
 
+// 코어가 적는 지금 화면 종류(HanaScreenKind)와, 창이 열린 동안 비킨 단추의 원래 자리 열쇠
+static NSString *hanaScreenKind = @"";
+static char hanaHomeKey;
+
 int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t buffersize);
 #define MEMORYSTATUS_CMD_SET_JETSAM_TASK_LIMIT        6
 
@@ -104,6 +108,16 @@ static GameSurfaceView* pojavWindow;
         }
     }
     [displayLink addToRunLoop:NSRunLoop.currentRunLoop forMode:NSRunLoopCommonModes];
+
+    // 코어가 적는 화면 종류를 0.25초마다 보고, 바뀌면 단추를 다시 정한다(안드로이드 HanaScreenState 와 같은 주기).
+    __weak SurfaceViewController *weakSelf = self;
+    [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
+        NSString *kind = HanaScreenKind();
+        if (!weakSelf) { [timer invalidate]; return; }
+        if ([kind isEqualToString:hanaScreenKind]) return;
+        hanaScreenKind = kind;
+        [weakSelf updateControlHiddenState:weakSelf.toggleHidden];
+    }];
 
     CGFloat screenScale = UIScreen.mainScreen.scale;
 
@@ -392,10 +406,11 @@ static GameSurfaceView* pojavWindow;
 }
 
 - (void)updateControlHiddenState:(BOOL)hide {
+    // 12-13 사용자 "버튼들 안사라지고 남아있어서 조작이 너무 불편해": 숨기기 토글만 못 숨기는 단추(마우스)도 화면 규칙은 따르고, 대전 · 로딩 · + 메뉴 · 채팅 판이면 전부 숨긴다.
+    BOOL hanaHide = HanaScreenHidesControls(hanaScreenKind);
     for (UIView *view in self.ctrlView.subviews) {
         ControlButton *button = (ControlButton *)view;
-        if (!button.canBeHidden) continue;
-        BOOL hidden = hide || !(
+        BOOL hidden = (hide && button.canBeHidden) || hanaHide || !(
             (isGrabbing && [button.properties[@"displayInGame"] boolValue]) ||
             (!isGrabbing && [button.properties[@"displayInMenu"] boolValue]));
         if (!hidden && ![button isKindOfClass:ControlSubButton.class]) {
@@ -406,6 +421,38 @@ static GameSurfaceView* pojavWindow;
         } else if (hidden) {
             button.hidden = hidden;
         }
+    }
+    [self hanaArrangeMenuColumn];
+}
+
+// 창(가방 · 상자 · 하나 화면 등)이 열린 동안 보이는 단추를 화면 왼쪽 끝에 세로 한 줄로 비킨다 — 창 가운데 내용을 덮지 않게(안드로이드 HanaControls 하나 판 빈 곳 줄과 같은 생각).
+// 원래 자리는 단추에 붙여 두었다가 창이 닫히면 되돌린다.
+- (void)hanaArrangeMenuColumn {
+    BOOL column = !isGrabbing && ([hanaScreenKind isEqualToString:@"screen"] || [hanaScreenKind isEqualToString:@"hana"]);
+    NSMutableArray<UIView *> *shown = [NSMutableArray new];
+    for (UIView *view in self.ctrlView.subviews) {
+        NSValue *home = objc_getAssociatedObject(view, &hanaHomeKey);
+        if (home) {
+            view.frame = home.CGRectValue;
+            objc_setAssociatedObject(view, &hanaHomeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (column && !view.hidden && [view isKindOfClass:ControlButton.class] && ![view isKindOfClass:ControlSubButton.class]) [shown addObject:view];
+    }
+    if (shown.count == 0) return;
+    // 위 → 아래, 왼쪽 → 오른쪽 원래 순서(뒤로 · 키보드 · 마우스 · 앉기)
+    [shown sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        if (fabs(a.frame.origin.y - b.frame.origin.y) > 1) return a.frame.origin.y < b.frame.origin.y ? NSOrderedAscending : NSOrderedDescending;
+        return a.frame.origin.x < b.frame.origin.x ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    CGFloat gap = 8, total = -gap;
+    for (UIView *view in shown) total += view.frame.size.height + gap;
+    CGFloat y = MAX(gap, (self.ctrlView.bounds.size.height - total) / 2);
+    for (UIView *view in shown) {
+        objc_setAssociatedObject(view, &hanaHomeKey, [NSValue valueWithCGRect:view.frame], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CGRect frame = view.frame;
+        frame.origin = CGPointMake(gap, y);
+        view.frame = frame;
+        y += frame.size.height + gap;
     }
 }
 

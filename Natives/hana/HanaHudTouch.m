@@ -67,3 +67,23 @@ void HanaHudTouchSend(int code, BOOL down) {
         CallbackBridge_nativeSendKey(code - HANA_ZONE_FIRST, 0, 0, 0);
     }
 }
+
+NSString *HanaScreenKind(void) {
+    static NSDate *since, *stamp;
+    static NSString *kind = @"";
+    if (!since) since = [NSDate dateWithTimeIntervalSinceNow:-1];
+    NSString *path = [HanaGameDirectory() stringByAppendingPathComponent:@"hana/mobile-screen.txt"];
+    NSDate *date = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil].fileModificationDate;
+    if (!date || [date compare:since] == NSOrderedAscending) return @"";
+    if (![date isEqual:stamp]) {
+        NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+        if (!text) return kind;   // 바꿔치기하는 순간이면 다음 차례에 다시
+        stamp = date;
+        kind = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    }
+    return kind;
+}
+
+BOOL HanaScreenHidesControls(NSString *kind) {
+    return [kind isEqualToString:@"battle"] || [kind isEqualToString:@"loading"] || [kind isEqualToString:@"menu"];
+}
