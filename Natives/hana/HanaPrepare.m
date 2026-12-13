@@ -520,10 +520,18 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
 
         progress(@"폰 설정 맞추는 중", 0.9f);
         NSString *setupPath = [game stringByAppendingPathComponent:@"hana/ios-setup.json"];
-        if ([readJSON(setupPath)[@"options"] intValue] < 1) {
+        NSMutableDictionary *setup = readJSON(setupPath) ?: [NSMutableDictionary dictionary];
+        if ([setup[@"options"] intValue] < 1) {
             applyOptions(game);
-            writeText(setupPath, jsonText(@{@"options": @1}));
+            setup[@"options"] = @1;
         }
+        // 발열: 안드로이드 Fold6 등급과 같은 화면 배율 65%, 화면 갱신 60Hz(게임 maxFps 60 과 맞춤). 처음 한 번만 — 그 뒤 설정에서 바꾼 값은 그대로.
+        if ([setup[@"video"] intValue] < 1) {
+            setPrefObject(@"video.resolution", @(65));
+            setPrefObject(@"video.max_framerate", @NO);
+            setup[@"video"] = @1;
+        }
+        writeText(setupPath, jsonText(setup));
         seedServers(game);
         // ponytail: 실행표(config/hana-launch/<uuid>.ticket)는 서버 hana-launch 가 mode=off 라 아직 안 만든다. 켜게 되면 키를 앱 안에 두지 말고 8163 에서 받는 방식으로.
         progress(@"게임 실행 준비 완료", 1);
