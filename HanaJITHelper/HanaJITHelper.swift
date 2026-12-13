@@ -18,13 +18,13 @@ private enum Work {
         NSError(domain: "HanaJITHelper", code: code, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    /// WireGuard 앱이 127.0.0.1:51820 으로 붙어 오면 10.7.0.1 이 이 기기 자신이 된다.
+    /// WireGuard 앱이 127.0.0.1:51830 으로 붙어 오면 10.7.0.1 이 이 기기 자신이 된다.
     static func startProxy() throws {
         if !proxyStarted {
-            let rc = start_emotional_damage("127.0.0.1:51820")
-            // -4 = 다른 앱(SideStore·StikDebug)이 그 포트를 잡음. 하나월드가 앞에 있는 동안 그 앱은
+            let rc = start_emotional_damage("127.0.0.1:51830")
+            // 51820 은 SideStore·StikDebug 가 잡고 뒤에서 잠들어 답을 안 해(12-13 실측) 하나월드 전용 51830 을 쓴다.
             // 멈춰 있어 터널이 답하지 않는다(12-13 실측: SideStore 멈춤 → 12초 연결 정지).
-            if rc == -4 { throw fail(11, "SideStore 나 StikDebug 가 뒤에 켜져 있어요. 앱 전환 화면에서 두 앱을 위로 밀어 닫고 다시 눌러 주세요.") }
+            if rc == -4 { throw fail(11, "JIT 연결 자리가 이미 쓰이고 있어요. 하나월드를 완전히 닫았다가 다시 켜 주세요.") }
             guard rc == 0 else { throw fail(10, "em_proxy 시작 실패(\(rc))") }
             proxyStarted = true
         }

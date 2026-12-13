@@ -224,7 +224,7 @@ static char *askCode(void *ctx, const char *paramsJSON) {
         [self alert:@"연장할 수 없어요" message:[@"이 앱을 설치한 애플 계정과 다른 계정이에요.\n설치할 때 쓴 계정으로 다시 넣거나, PC 설치기로 한 번 다시 설치해 주세요." stringByAppendingString:detail]];
         [self forgetAccount];
     } else if ([step isEqualToString:@"device"]) {
-        [self alert:@"연장하지 못했어요" message:[@"WireGuard 앱에서 HanaWorld 연결이 켜져 있는지 보고 다시 눌러 주세요." stringByAppendingString:detail]];
+        [self alert:@"연장하지 못했어요" message:[@"WireGuard 앱에서 HanaWorldJIT 연결이 켜져 있는지 보고 다시 눌러 주세요." stringByAppendingString:detail]];
     } else {
         [self alert:@"연장하지 못했어요" message:[@"인터넷 연결을 확인하고 '앱 기간 연장'을 다시 눌러 주세요." stringByAppendingString:detail]];
     }

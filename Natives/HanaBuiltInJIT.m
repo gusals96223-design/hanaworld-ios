@@ -98,7 +98,7 @@ static NSMutableArray *runningExtensions; // 요청이 끝날 때까지 NSExtens
         if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
         char buf[INET_ADDRSTRLEN];
         inet_ntop(AF_INET, &((struct sockaddr_in *)i->ifa_addr)->sin_addr, buf, sizeof buf);
-        up = strcmp(buf, "10.7.0.10") == 0; // HanaWorld.conf(= SideStore.conf) 의 Address
+        up = strcmp(buf, "10.7.0.11") == 0; // HanaWorldJIT.conf 의 Address. 옛 HanaWorld(10.7.0.10·51820)는 SideStore 와 포트가 겹쳐 안 씀
     }
     freeifaddrs(list);
     return up;
@@ -107,10 +107,10 @@ static NSMutableArray *runningExtensions; // 요청이 끝날 때까지 NSExtens
 + (BOOL)askTunnelFrom:(UIViewController *)vc retry:(void (^)(void))retry {
     if (tunnelConfirmed || self.unavailableReason || self.tunnelUp) return NO;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"WireGuard 를 켜 주세요"
-        message:@"게임을 빠르게 돌리려면 WireGuard 앱에서 HanaWorld 연결을 켜야 해요.\n처음이면 '설정 넣기'를 누르고 WireGuard 를 고르세요."
+        message:@"게임을 빠르게 돌리려면 WireGuard 앱에서 HanaWorldJIT 연결을 켜야 해요.\n처음이거나 HanaWorldJIT 가 안 보이면 '설정 넣기'를 누르고 WireGuard 를 고르세요."
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"설정 넣기" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        NSURL *conf = [NSBundle.mainBundle URLForResource:@"HanaWorld" withExtension:@"conf"];
+        NSURL *conf = [NSBundle.mainBundle URLForResource:@"HanaWorldJIT" withExtension:@"conf"];
         UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[conf] applicationActivities:nil];
         share.popoverPresentationController.sourceView = vc.view;
         share.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(vc.view.bounds), CGRectGetMidY(vc.view.bounds), 1, 1);

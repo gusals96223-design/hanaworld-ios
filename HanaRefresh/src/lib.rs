@@ -166,8 +166,8 @@ async fn run(req: Req, cb: Cb) -> Result<i64, (&'static str, String)> {
 
     let pairing = PairingFile::read_from_file(&req.pairing_file).map_err(|e| ("device", e.to_string()))?;
     let addr = req.device_ip.parse().map_err(|_| ("device", "bad ip".to_string()))?;
-    // JIT 도우미는 일이 끝나면 51820 을 놓는다. 그래도 bind 가 실패(-4)하면 다른 앱이 잡고 있는 것.
-    let rc = unsafe { em_proxy::start_emotional_damage(c"127.0.0.1:51820".as_ptr()) };
+    // 하나월드 전용 51830(HanaWorldJIT.conf). 51820 은 SideStore 가 잠든 채 잡고 있어 터널이 죽는다(12-13 실측).
+    let rc = unsafe { em_proxy::start_emotional_damage(c"127.0.0.1:51830".as_ptr()) };
     let started = rc == 0;
     let mut last = String::new();
     let res = tokio::time::timeout(Duration::from_secs(30), async {
@@ -185,7 +185,7 @@ async fn run(req: Req, cb: Cb) -> Result<i64, (&'static str, String)> {
     if started {
         unsafe { em_proxy::stop_emotional_damage() };
     }
-    let port = if started { String::new() } else { format!(" (51820 busy {rc})") };
+    let port = if started { String::new() } else { format!(" (51830 busy {rc})") };
     match res {
         Ok(Ok(())) => Ok(expires),
         Ok(Err(e)) => Err(("device", format!("{e}{port}"))),
