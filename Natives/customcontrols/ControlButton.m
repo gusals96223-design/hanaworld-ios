@@ -12,6 +12,25 @@
 #define INSERT_VALUE(KEY, VALUE) \
   string = [string stringByReplacingOccurrencesOfString:[NSString stringWithFormat:@"${%@}", @(KEY)] withString:VALUE];
 
+// 하나: 첫 키 → 그림 이름(안드로이드 HanaControlIcons.name 과 같은 표). -3 = 마우스 왼쪽(공격), -4 = 오른쪽(사용).
+static NSString *hanaIconName(int key) {
+    switch (key) {
+        case -3: return @"attack";
+        case -4: return @"use";
+        case 32: return @"jump";
+        case 265: case 264: return @"chevron";
+        case 82: return @"party";
+        case 257: return @"chat";
+        case 340: return @"sneak";
+        case 258: return @"players";
+        case 341: return @"sprint";
+        case -1: return @"keyboard";
+        case -5: return @"mouse";
+        case 69: return @"backpack";
+        default: return nil;
+    }
+}
+
 @implementation ControlButton
 
 + (void)load {
@@ -201,8 +220,20 @@
     self.layer.cornerRadius = MIN(self.frame.size.width, self.frame.size.height) / 200.0 * propCornerRadius;
     self.layer.borderWidth = propStrokeWidth;
 
+    // 하나: 안드로이드 하나 앱처럼 공격·점프 등은 글자 대신 그림(hana/icons, 흰 마스크). 버튼의 첫 키로 고르니 옮기거나 이름을 바꿔도 따라간다.
+    int key = [[self.properties[@"keycodes"] firstObject] intValue];
+    NSString *iconName = hanaIconName(key);
+    UIImage *icon = iconName ? [UIImage imageWithContentsOfFile:[NSBundle.mainBundle pathForResource:iconName ofType:@"png" inDirectory:@"hana/icons"]] : nil;
+    if (icon && (key == 265 || key == 264)) // 오른쪽 화살표 그림을 몬 ▲ 는 위로, 몬 ▼ 는 아래로
+        icon = [UIImage imageWithCGImage:icon.CGImage scale:icon.scale orientation:key == 265 ? UIImageOrientationLeft : UIImageOrientationRight];
+    CGFloat inset = MIN(propW, propH) * 0.22; // 그림 = 짧은 변의 56%(안드로이드와 같음)
+
     [UIView performWithoutAnimation:^{
-        [self setTitle:self.properties[@"name"] forState:UIControlStateNormal];
+        [self setTitle:(icon ? nil : self.properties[@"name"]) forState:UIControlStateNormal];
+        [self setImage:[icon imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+        self.imageEdgeInsets = icon ? UIEdgeInsetsMake(inset, inset, inset, inset) : UIEdgeInsetsZero;
+        self.imageView.contentMode = UIViewContentModeScaleAspectFit;
+        self.accessibilityLabel = self.properties[@"name"];
         [self layoutIfNeeded];
     }];
 }

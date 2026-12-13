@@ -336,7 +336,31 @@ static void installIosFixes(NSString *game) {
     writeText(mfPath, [mf componentsJoinedByString:@"\n"]);
 }
 
+// 터치 버튼 배치 = 안드로이드 하나 앱과 같은 파일(hana/controls.json). 앱이 바뀌면 hana.json 을 새 판으로 맞추고,
+// 아직 원판 기본(default.json)을 쓰는 사람만 하나 배치로 바꾼다.
+// ponytail: 유저가 편집기에서 hana.json 을 그대로 덮어 저장하면 앱 판이 바뀔 때 되돌아간다. 다른 이름으로 저장하면 남는다.
+static void installControls(void) {
+    NSString *from = [NSBundle.mainBundle pathForResource:@"controls" ofType:@"json" inDirectory:@"hana"];
+    if (!from) return;
+    NSString *dir = [NSString stringWithFormat:@"%s/controlmap", getenv("AME_HOME")];
+    NSString *to = [dir stringByAppendingPathComponent:@"hana.json"];
+    // 마지막으로 넣은 앱 판의 해시를 옆 파일에 둔다(Amethyst 설정은 모르는 키를 못 담는다)
+    NSString *stampPath = [dir stringByAppendingPathComponent:@".hana-controls.sha256"];
+    NSString *stamp = sha256Hex([NSData dataWithContentsOfFile:from]);
+    if (![readText(stampPath) isEqualToString:stamp] || fileSize(to) < 0) {
+        // 앱 시작 때 불려서 예외를 던지는 ensureDir·writeText 는 안 쓴다(못 넣으면 원판 배치로 그냥 켜짐)
+        NSFileManager *fm = NSFileManager.defaultManager;
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        [fm removeItemAtPath:to error:nil];
+        if ([fm copyItemAtPath:from toPath:to error:nil])
+            [stamp writeToFile:stampPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+    if (fileSize(to) < 0) return;
+    if ([getPrefObject(@"control.default_ctrl") isEqualToString:@"default.json"]) setPrefObject(@"control.default_ctrl", @"hana.json");
+}
+
 void HanaSeedProfile(void) {
+    installControls();
     NSString *versionDir = [NSString stringWithFormat:@"%s/versions/%@", getenv("GAME_DIR"), HanaVersionId];
     NSString *versionJson = [versionDir stringByAppendingPathComponent:[HanaVersionId stringByAppendingString:@".json"]];
     if (fileSize(versionJson) < 0) {
