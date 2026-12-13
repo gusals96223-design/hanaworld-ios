@@ -218,9 +218,10 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
         allocmem = getPrefInt(@"java.allocated_memory");
     }
     NSLog(@"[JavaLauncher] Max RAM allocation is set to %d MB", allocmem);
-    // 하나월드: 연속 공간이 모자라면 256MB 씩 낮춰 2048 까지 다시 잡아 보고, 되면 그 크기로 시작(창 안 띄움)
+    // 하나월드: 연속 공간이 모자라면 256MB 씩 낮춰 1536 까지 다시 잡아 보고, 되면 그 크기로 시작(창 안 띄움).
+    // +256 = JVM 힙보다 먼저 같은 빈자리에서 잡히는 JIT 코드 영역(240MB) 몫. 빼면 검사는 통과해도 힙 예약이 실패한다(5822212 실측).
     int wantedmem = allocmem;
-    while (!validateVirtualMemorySpace(allocmem) && allocmem - 256 >= 2048) {
+    while (!validateVirtualMemorySpace(allocmem + 256) && allocmem - 256 >= 1536) {
         allocmem -= 256;
     }
     if (allocmem != wantedmem) {
