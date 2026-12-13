@@ -17,6 +17,7 @@
 #import "UIKit+hook.h"
 #import "ios_uikit_bridge.h"
 #import "utils.h"
+#import "hana/HanaPrepare.h"
 
 #import <objc/runtime.h>
 #include <sys/time.h>
@@ -203,6 +204,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
 
 // Invoked by: startup, instance change event
 - (void)reloadProfileList {
+    HanaSeedProfile(); // 하나: 설치 직후에도 '하나월드' 프로필이 골라져 있게
     // Reload local version list
     [self fetchLocalVersionList];
     // Reload launcher_profiles.json
@@ -313,6 +315,20 @@ static void *ProgressObserverContext = &ProgressObserverContext;
                 weakSelf.progressVC = nil;
             });
         };
+        // 하나: 하나월드 프로필이면 실행 전에 서버 인증·모드팩 맞추기(안드로이드 하나 앱과 같은 순서)
+        if ([versionId isEqualToString:HanaVersionId]) {
+            NSString *failure = HanaPrepare(^(NSString *text, float fraction) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    weakSelf.progressText.text = text;
+                    [weakSelf.progressViewMain setProgress:fraction animated:NO];
+                });
+            });
+            if (failure) {
+                showDialog(@"하나월드 준비 실패", failure);
+                self.task.handleError();
+                return;
+            }
+        }
         [self.task downloadVersion:object];
         dispatch_async(dispatch_get_main_queue(), ^{
             self.progressViewMain.observedProgress = self.task.progress;

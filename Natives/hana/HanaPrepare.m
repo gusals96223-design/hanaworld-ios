@@ -1,0 +1,481 @@
+// 하나월드 접속 준비: 8163 인증 → 서명된 모드팩 목록 → 받기·검사 → 폰 설정 적용.
+// 안드로이드 하나 앱 HanaInstaller.prepare · HanaProtocol 을 옮긴 것. 계정 토큰은 Mojang 으로만 보내고 기록하지 않는다.
+#import <CommonCrypto/CommonDigest.h>
+#import <Security/Security.h>
+#import "HanaPrepare.h"
+#import "../authenticator/BaseAuthenticator.h"
+#import "../LauncherPreferences.h"
+#import "../PLProfiles.h"
+
+NSString *const HanaVersionId = @"fabric-loader-0.20.1-1.21.1";
+static NSString *const kProfileName = @"하나월드";
+static NSString *const kServer = @"www.hanaworld.kro.kr:25565";
+static NSString *const kPatch = @"http://www.hanaworld.kro.kr:8163/patch/";
+static NSString *const kPublicKey = @"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEm+CcuZoIfHaz9NCXUKODvMO3/dPxFpPWa8EgX+zP3EC3smJvy7yPCFugfVhOlpVWKEroFqyHRVi2a7E+oXjNWw==";
+// ponytail: 서버 HanaPack LauncherGate 가 client=pc|mobile 만 받고 mobile 최소 판(486256)을 본다. 그래서 아이폰도 mobile + 그보다 큰 번호.
+// 서버가 ios 를 따로 받게 되면 client=ios 와 아이폰 판 번호로 바꿀 것.
+static NSString *const kClientVersion = @"490000";
+static NSString *const kUserAgent = @"HanaWorldMobile/490000 (PC protocol 7.4.0)";
+// 안드로이드 assets/hana/mobile-skip.txt 와 같은 목록: 휴대폰에서 못 쓰는 모드·팩은 받지 않는다.
+static NSArray<NSString *> *skipList(void) {
+    return @[@"/mods/iris-", @"/shaderpacks/", @"/mods/craftpresence-", @"/mods/unilib-", @"/mods/koreanpatch-", @"/mods/dynamic-fps-",
+        @"/mods/lambdynamiclights-", @"/mods/particlerain-", @"/mods/fallingleaves-", @"/mods/visuality-", @"/mods/make_bubbles_pop-",
+        @"/mods/wakes-", @"/mods/softimprints-", @"/mods/presencefootsteps-", @"/mods/notenoughanimations-",
+        @"/mods/entity_texture_features-", @"/mods/melody_", @"/mods/punchy-moves-", @"/resourcepacks/fluidfoolish-"];
+}
+
+#define HANA_FAIL(msg) @throw [NSException exceptionWithName:@"Hana" reason:(msg) userInfo:nil]
+#define HANA_REJECTED() @throw [NSException exceptionWithName:@"HanaRejected" reason:@"서버 인증이 거절됐어요. 계정을 다시 로그인한 뒤 시도해 주세요." userInfo:nil]
+
+#pragma mark 도우미
+
+static NSString *hexOf(const unsigned char *bytes, size_t length) {
+    NSMutableString *s = [NSMutableString stringWithCapacity:length * 2];
+    for (size_t i = 0; i < length; i++) [s appendFormat:@"%02x", bytes[i]];
+    return s;
+}
+static NSString *sha256Hex(NSData *data) {
+    unsigned char md[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, md);
+    return hexOf(md, sizeof md);
+}
+static NSString *fileDigest(NSString *path, BOOL sha256) {
+    NSFileHandle *in = [NSFileHandle fileHandleForReadingAtPath:path];
+    if (!in) return nil;
+    CC_SHA1_CTX c1; CC_SHA256_CTX c2;
+    if (sha256) CC_SHA256_Init(&c2); else CC_SHA1_Init(&c1);
+    while (YES) {
+        @autoreleasepool {
+            NSData *chunk = [in readDataOfLength:1 << 20];
+            if (chunk.length == 0) break;
+            if (sha256) CC_SHA256_Update(&c2, chunk.bytes, (CC_LONG)chunk.length);
+            else CC_SHA1_Update(&c1, chunk.bytes, (CC_LONG)chunk.length);
+        }
+    }
+    [in closeFile];
+    unsigned char md[CC_SHA256_DIGEST_LENGTH];
+    if (sha256) { CC_SHA256_Final(md, &c2); return hexOf(md, CC_SHA256_DIGEST_LENGTH); }
+    CC_SHA1_Final(md, &c1); return hexOf(md, CC_SHA1_DIGEST_LENGTH);
+}
+static BOOL isHex(NSString *s, NSUInteger length) {
+    if (![s isKindOfClass:NSString.class] || s.length != length) return NO;
+    return [s rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"].invertedSet].location == NSNotFound;
+}
+static long long fileSize(NSString *path) {
+    NSDictionary *a = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    return a && [a.fileType isEqualToString:NSFileTypeRegular] ? a.fileSize : -1;
+}
+// 크기와 해시(sha256 이 있으면 그것, 없으면 sha1)가 목록과 같은가
+static BOOL matches(NSString *path, NSDictionary *entry) {
+    if (fileSize(path) != [entry[@"size"] longLongValue]) return NO;
+    NSString *expected = [entry[@"sha256"] isKindOfClass:NSString.class] ? entry[@"sha256"] : @"";
+    BOOL use256 = expected.length > 0;
+    if (!use256) expected = entry[@"sha1"];
+    return [[fileDigest(path, use256) lowercaseString] isEqualToString:[expected lowercaseString]];
+}
+static void ensureDir(NSString *dir) {
+    if (![NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil])
+        HANA_FAIL(@"폴더를 만들지 못했어요. 휴대폰 저장 공간을 확인해 주세요.");
+}
+static void writeText(NSString *path, NSString *text) {
+    ensureDir(path.stringByDeletingLastPathComponent);
+    if (![text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil]) HANA_FAIL(@"설정 파일을 쓰지 못했어요. 휴대폰 저장 공간을 확인해 주세요.");
+}
+static NSString *readText(NSString *path) {
+    return [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+}
+static id readJSON(NSString *path) {
+    NSData *d = [NSData dataWithContentsOfFile:path];
+    return d ? [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:nil] : nil;
+}
+static NSString *jsonText(id object) {
+    return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:object options:0 error:nil] encoding:NSUTF8StringEncoding];
+}
+// 목록의 경로가 게임 폴더 밖으로 나가지 못하게(HanaProtocol.inside 와 같은 검사)
+static NSString *inside(NSString *base, NSString *relative) {
+    NSMutableCharacterSet *bad = [NSMutableCharacterSet characterSetWithCharactersInString:@"\\:"];
+    [bad addCharactersInRange:NSMakeRange(0, 1)];
+    if (![relative isKindOfClass:NSString.class] || [relative rangeOfCharacterFromSet:bad].location != NSNotFound) HANA_FAIL(@"모드팩 목록에 잘못된 경로가 있어요.");
+    NSString *rel = [relative hasPrefix:@"/"] ? [relative substringFromIndex:1] : relative;
+    if (rel.length == 0 || [rel hasPrefix:@"/"] || [rel hasSuffix:@"/"]) HANA_FAIL(@"모드팩 목록에 잘못된 경로가 있어요.");
+    for (NSString *part in [rel componentsSeparatedByString:@"/"])
+        if (part.length == 0 || [part isEqualToString:@"."] || [part isEqualToString:@".."]) HANA_FAIL(@"모드팩 경로가 게임 폴더를 벗어났어요.");
+    NSString *full = [base stringByAppendingPathComponent:rel].stringByStandardizingPath;
+    if (![full hasPrefix:[base.stringByStandardizingPath stringByAppendingString:@"/"]]) HANA_FAIL(@"모드팩 경로가 게임 폴더를 벗어났어요.");
+    return full;
+}
+
+#pragma mark 통신
+
+static NSMutableURLRequest *request(NSString *url, NSString *ticket) {
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url] cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:45];
+    [r setValue:kUserAgent forHTTPHeaderField:@"User-Agent"];
+    if (ticket) [r setValue:ticket forHTTPHeaderField:@"X-Hana-Ticket"];
+    return r;
+}
+static void checkStatus(NSInteger code) {
+    if (code == 401 || code == 403) HANA_REJECTED();
+    if (code == 429) HANA_FAIL(@"짧은 시간에 접속을 여러 번 해서 로그인 서버가 잠깐 막았어요. 1~2분 뒤 다시 시도해 주세요.");
+    if (code < 200 || code >= 300) HANA_FAIL(([NSString stringWithFormat:@"서버 요청이 실패했어요(HTTP %ld). 잠시 후 다시 시도해 주세요.", (long)code]));
+}
+static NSData *fetch(NSMutableURLRequest *r, NSUInteger max, NSHTTPURLResponse **outResponse) {
+    __block NSData *data; __block NSURLResponse *response; __block NSError *error;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *re, NSError *e) {
+        data = d; response = re; error = e; dispatch_semaphore_signal(done);
+    }] resume];
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    if (error || ![response isKindOfClass:NSHTTPURLResponse.class]) HANA_FAIL(@"하나월드 서버에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.");
+    checkStatus(((NSHTTPURLResponse *)response).statusCode);
+    if (data.length > max) HANA_FAIL(@"서버 응답 크기가 너무 커요.");
+    if (outResponse) *outResponse = (NSHTTPURLResponse *)response;
+    return data ?: [NSData data];
+}
+static NSDictionary *fetchJSON(NSString *url) {
+    id o = [NSJSONSerialization JSONObjectWithData:fetch(request(url, nil), 128 * 1024, nil) options:0 error:nil];
+    if (![o isKindOfClass:NSDictionary.class]) HANA_FAIL(@"서버 응답 형식이 달라요. 앱을 최신 버전으로 올려 주세요.");
+    return o;
+}
+
+// 큰 파일(140 MB)이 끊겨도 받던 곳부터 이어받고(Range), 받는 동안 MB 가 오르게.
+@interface HanaDownload : NSObject <NSURLSessionDataDelegate>
+@property(nonatomic) NSFileHandle *out;
+@property(nonatomic) long long done, limit;
+@property(nonatomic) NSInteger status;
+@property(nonatomic) NSError *error;
+@property(nonatomic) BOOL tooBig;
+@property(nonatomic) dispatch_semaphore_t finished;
+@property(nonatomic, copy) void (^tick)(long long bytes);
+@end
+@implementation HanaDownload
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveResponse:(NSURLResponse *)response completionHandler:(void (^)(NSURLSessionResponseDisposition))handler {
+    self.status = [(NSHTTPURLResponse *)response statusCode];
+    if (self.status == 200) { [self.out truncateFileAtOffset:0]; self.done = 0; }   // 서버가 처음부터 보냄
+    else if (self.status == 206) [self.out seekToEndOfFile];
+    handler(self.status == 200 || self.status == 206 ? NSURLSessionResponseAllow : NSURLSessionResponseCancel);
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
+    self.done += data.length;
+    if (self.done > self.limit) { self.tooBig = YES; [task cancel]; return; }
+    [self.out writeData:data];
+    if (self.tick) self.tick(self.done);
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    self.error = error;
+    dispatch_semaphore_signal(self.finished);
+}
+@end
+
+static void download(NSString *url, NSString *ticket, NSString *dest, long long limit, void (^tick)(long long)) {
+    for (int attempt = 1; ; attempt++) {
+        long long have = MAX(fileSize(dest), 0);
+        if (have >= limit) { [NSFileManager.defaultManager removeItemAtPath:dest error:nil]; have = 0; }   // 검사에서 떨어진 파일은 처음부터
+        if (fileSize(dest) < 0) [NSFileManager.defaultManager createFileAtPath:dest contents:nil attributes:nil];
+        NSMutableURLRequest *r = request(url, ticket);
+        r.timeoutInterval = 60;
+        if (have > 0) [r setValue:[NSString stringWithFormat:@"bytes=%lld-", have] forHTTPHeaderField:@"Range"];
+        HanaDownload *d = [HanaDownload new];
+        d.out = [NSFileHandle fileHandleForWritingAtPath:dest];
+        if (!d.out) HANA_FAIL(@"받을 파일을 만들지 못했어요. 휴대폰 저장 공간을 확인해 주세요.");
+        d.done = have; d.limit = limit; d.tick = tick; d.finished = dispatch_semaphore_create(0);
+        if (tick) tick(have);
+        NSURLSession *session = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration delegate:d delegateQueue:nil];
+        [[session dataTaskWithRequest:r] resume];
+        dispatch_semaphore_wait(d.finished, DISPATCH_TIME_FOREVER);
+        [session finishTasksAndInvalidate];
+        [d.out closeFile];
+        if (d.status == 401 || d.status == 403) HANA_REJECTED();
+        if (d.status == 404) HANA_FAIL(@"서버에 모드팩 파일이 없어요. 잠시 후 다시 시도해 주세요.");
+        if (d.status == 416) [NSFileManager.defaultManager removeItemAtPath:dest error:nil];
+        if (d.tooBig) { [NSFileManager.defaultManager removeItemAtPath:dest error:nil]; HANA_FAIL(@"받은 파일 크기가 목록과 달라요."); }
+        if (!d.error && (d.status == 200 || d.status == 206)) return;
+        if (attempt >= 5) HANA_FAIL(@"모드팩을 받다가 연결이 여러 번 끊겼어요. 와이파이를 확인하고 다시 눌러 주세요. 받은 부분부터 이어서 받아요.");
+        [NSThread sleepForTimeInterval:attempt * 2];
+    }
+}
+
+#pragma mark 서명
+
+static BOOL verify(NSData *message, NSString *signatureBase64) {
+    if (![signatureBase64 isKindOfClass:NSString.class]) return NO;
+    NSData *spki = [[NSData alloc] initWithBase64EncodedString:kPublicKey options:0];
+    NSData *point = [spki subdataWithRange:NSMakeRange(spki.length - 65, 65)];   // SPKI 머리 26바이트 뒤의 P-256 점
+    NSData *signature = [[NSData alloc] initWithBase64EncodedString:signatureBase64 options:0];
+    SecKeyRef key = SecKeyCreateWithData((__bridge CFDataRef)point, (__bridge CFDictionaryRef)@{
+        (id)kSecAttrKeyType: (id)kSecAttrKeyTypeECSECPrimeRandom, (id)kSecAttrKeyClass: (id)kSecAttrKeyClassPublic}, NULL);
+    BOOL ok = key && signature && SecKeyVerifySignature(key, kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
+        (__bridge CFDataRef)message, (__bridge CFDataRef)signature, NULL);
+    if (key) CFRelease(key);
+    return ok;
+}
+static long long verifyEnvelope(NSData *body, NSString *issued, NSString *signature) {
+    if (![issued isKindOfClass:NSString.class] || !signature) HANA_FAIL(@"모드팩 목록에 서명이 없어요.");
+    long long when = issued.longLongValue;
+    if (llabs((long long)NSDate.date.timeIntervalSince1970 - when) > 600) HANA_FAIL(@"서버 서명 시각을 확인할 수 없어요. 설정 → 일반 → 날짜 및 시간에서 '자동으로 설정'을 켜 주세요.");
+    NSString *envelope = [NSString stringWithFormat:@"hana-patch-v2\n%lld\n%@", when, sha256Hex(body)];
+    if (!verify([envelope dataUsingEncoding:NSASCIIStringEncoding], signature)) HANA_FAIL(@"모드팩 목록의 서명이 맞지 않아요.");
+    return when;
+}
+
+#pragma mark 폰 설정
+
+static NSString *gameDirectory(void) {
+    return [NSString stringWithFormat:@"%s/instances/%@/%@", getenv("AME_HOME"), getPrefObject(@"general.game_directory"),
+        [PLProfiles resolveKeyForCurrentProfile:@"gameDir"]].stringByStandardizingPath;
+}
+
+// options.txt: 안드로이드 '높음' 등급 값(tools/tune_files.py 와 같은 규칙). 처음 한 번만 — 그 뒤 유저가 바꾼 값은 그대로 둔다.
+static void applyOptions(NSString *game) {
+    NSString *path = [game stringByAppendingPathComponent:@"options.txt"];
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSString *> *o = [NSMutableDictionary dictionary];
+    for (NSString *line in [readText(path) ?: @"" componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        NSRange colon = [line rangeOfString:@":"];
+        if (colon.location == NSNotFound) continue;
+        NSString *k = [line substringToIndex:colon.location];
+        if (!o[k]) [keys addObject:k];
+        o[k] = [line substringFromIndex:colon.location + 1];
+    }
+    NSMutableArray *forced = @[@"renderDistance", @"5", @"simulationDistance", @"5", @"maxFps", @"60", @"graphicsMode", @"0",
+        @"entityShadows", @"false", @"renderClouds", @"\"false\"", @"particles", @"2", @"ao", @"false", @"mipmapLevels", @"0",
+        @"lang", @"ko_kr", @"entityDistanceScaling", @"0.5", @"biomeBlendRadius", @"0", @"guiScale", @"0",
+        @"key_key.cobblemon.upshiftparty", @"key.keyboard.up", @"key_key.cobblemon.downshiftparty", @"key.keyboard.down",
+        @"key_key.cobblemon.throwpartypokemon", @"key.keyboard.r", @"key_key.chat", @"key.keyboard.enter",
+        @"resourcePacks", @"[\"vanilla\",\"fabric\",\"cobblemon:gyaradosjump\",\"cobblemon:regionbiasforms\",\"hana:assets\",\"cobbreeding:pasturefix\",\"hana:bgm\",\"punchy:punchy\"]",
+        @"incompatibleResourcePacks", @"[]", @"overrideWidth", @"0", @"overrideHeight", @"0", @"lastServer", kServer].mutableCopy;
+    NSArray *touch = @[@"move1", @"move2", @"move3", @"move4", @"attack", @"block", @"dodge", @"lock"];
+    for (NSUInteger i = 0; i < touch.count; i++)
+        [forced addObjectsFromArray:@[[@"key_key.hanarealtime.touch_" stringByAppendingString:touch[i]], [NSString stringWithFormat:@"key.keyboard.f%lu", (unsigned long)(13 + i)]]];
+    for (NSUInteger i = 0; i < forced.count; i += 2) {
+        if (!o[forced[i]]) [keys addObject:forced[i]];
+        o[forced[i]] = forced[i + 1];
+    }
+    NSMutableString *out = [NSMutableString string];
+    for (NSString *k in keys) [out appendFormat:@"%@:%@\n", k, o[k]];
+    writeText(path, out);
+
+    // 하나 성능 설정: 포켓몬 원거리 간략화·입자 줄이기(안드로이드 낮춤 값)
+    NSString *perfPath = [game stringByAppendingPathComponent:@"config/hana-perf.properties"];
+    NSDictionary *low = @{@"pokemon.lod.near": @"8", @"pokemon.lod.far": @"24", @"pokemon.lod.far-every": @"20", @"cosmetic.fx-distance": @"12",
+        @"plate.simple-distance": @"16", @"particle.cobblemon-per-tick": @"100", @"particle.distance": @"24", @"scene.fx": @"false"};
+    NSMutableArray *lines = [NSMutableArray array]; NSMutableSet *seen = [NSMutableSet set];
+    for (NSString *line in [readText(perfPath) ?: @"" componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        if (line.length == 0) continue;
+        NSRange eq = [line rangeOfString:@"="];
+        NSString *k = eq.location != NSNotFound && ![line hasPrefix:@"#"] ? [[line substringToIndex:eq.location] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] : @"";
+        if (low[k]) { [seen addObject:k]; [lines addObject:[NSString stringWithFormat:@"%@=%@", k, low[k]]]; }
+        else [lines addObject:line];
+    }
+    for (NSString *k in low) if (![seen containsObject:k]) [lines addObject:[NSString stringWithFormat:@"%@=%@", k, low[k]]];
+    writeText(perfPath, [[lines componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"]);
+
+    // 미니맵을 오른쪽 위로(왼쪽 위 파티 목록과 겹치지 않게, 안드로이드 minimapOnRight 와 같은 줄)
+    NSString *hudPath = [game stringByAppendingPathComponent:@"config/xaerohud.txt"];
+    NSString *minimap = @"module;id=xaerominimap:minimap;x=8;y=8;centered=false;fromRight=true;fromBottom=false;flippedVer=false;flippedHor=false;";
+    NSMutableArray *hud = [[readText(hudPath) ?: @"" componentsSeparatedByString:@"\n"] mutableCopy];
+    NSUInteger at = [hud indexOfObjectPassingTest:^BOOL(NSString *l, NSUInteger i, BOOL *stop) { return [l hasPrefix:@"module;id=xaerominimap:minimap;"]; }];
+    if (at == NSNotFound) [hud insertObject:minimap atIndex:0]; else hud[at] = minimap;
+    writeText(hudPath, [hud componentsJoinedByString:@"\n"]);
+
+    // 자바 옵션: 하나 모드가 휴대폰 화면(FOLD6 = 안드로이드 '높음' 등급)으로 알아보게, 화면 60Hz, 메모리 3 GB(아이폰 16 Pro 에서 확인한 값)
+    NSString *args = getPrefObject(@"java.java_args") ?: @"";
+    if (![args containsString:@"-Dhanaworld.mobile=true"])
+        setPrefObject(@"java.java_args", [[args stringByAppendingString:@" -Dhanaworld.mobile=true -Dhanaworld.mobile.device=FOLD6 -Dhanaworld.mobile.dppx=3.0000 -Dhanaworld.dpPx=3.0000"]
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
+    NSString *env = getPrefObject(@"java.env_variables") ?: @"";
+    if (![env containsString:@"HANA_REFRESH_HZ="])
+        setPrefObject(@"java.env_variables", [[env stringByAppendingString:@" HANA_REFRESH_HZ=60"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
+    setPrefObject(@"java.auto_ram", @NO);
+    setPrefObject(@"java.allocated_memory", @3072);
+}
+
+// servers.dat 에 '하나월드' 한 줄(없을 때만). NBT: 이름 없는 묶음 > servers 목록 > {name, ip, acceptTextures}
+static void seedServers(NSString *game) {
+    NSString *path = [game stringByAppendingPathComponent:@"servers.dat"];
+    if (fileSize(path) >= 0) return;
+    NSMutableData *d = [NSMutableData data];
+    void (^u8)(uint8_t) = ^(uint8_t b) { [d appendBytes:&b length:1]; };
+    void (^utf)(NSString *) = ^(NSString *s) { NSData *b = [s dataUsingEncoding:NSUTF8StringEncoding]; uint16_t n = CFSwapInt16HostToBig((uint16_t)b.length); [d appendBytes:&n length:2]; [d appendData:b]; };
+    u8(10); utf(@"");
+    u8(9); utf(@"servers"); u8(10); uint32_t one = CFSwapInt32HostToBig(1); [d appendBytes:&one length:4];
+    u8(8); utf(@"name"); utf(kProfileName);
+    u8(8); utf(@"ip"); utf(kServer);
+    u8(1); utf(@"acceptTextures"); u8(1);
+    u8(0); u8(0);
+    if (![d writeToFile:path atomically:YES]) HANA_FAIL(@"서버 목록을 쓰지 못했어요.");
+}
+
+#pragma mark 공개 함수
+
+void HanaSeedProfile(void) {
+    NSString *versionDir = [NSString stringWithFormat:@"%s/versions/%@", getenv("GAME_DIR"), HanaVersionId];
+    NSString *versionJson = [versionDir stringByAppendingPathComponent:[HanaVersionId stringByAppendingString:@".json"]];
+    if (fileSize(versionJson) < 0) {
+        // Fabric 버전 파일은 앱에 넣어 둔 것(로더 판 고정, 하나월드 바로 접속 인자 포함). 로더를 올리면 이 파일도 같이 바꾼다.
+        NSString *bundled = [NSBundle.mainBundle pathForResource:@"fabric-profile" ofType:@"json" inDirectory:@"hana"];
+        [NSFileManager.defaultManager createDirectoryAtPath:versionDir withIntermediateDirectories:YES attributes:nil error:nil];
+        if (bundled) [NSFileManager.defaultManager copyItemAtPath:bundled toPath:versionJson error:nil];
+    }
+    PLProfiles *profiles = [[PLProfiles alloc] initWithCurrentInstance];
+    for (NSDictionary *p in profiles.profiles.allValues)
+        if ([p[@"lastVersionId"] isEqualToString:HanaVersionId]) return;
+    profiles.profiles[kProfileName] = @{@"name": kProfileName, @"lastVersionId": HanaVersionId}.mutableCopy;
+    profiles.profileDict[@"selectedProfile"] = (id)kProfileName;
+    [profiles save];
+}
+
+NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
+    @try {
+        progress(@"Microsoft 계정 확인 중", 0);
+        BaseAuthenticator *account = BaseAuthenticator.current;
+        if (![account isKindOfClass:MicrosoftAuthenticator.class])
+            HANA_FAIL(@"자바 에디션을 가진 Microsoft 계정으로 로그인해 주세요.");
+        // 만료됐으면 원래 로그인 모듈로 새로 받는다. status 가 nil 이면 끝난 것.
+        dispatch_semaphore_t refreshed = dispatch_semaphore_create(0);
+        __block BOOL refreshOk = NO;
+        [account refreshTokenWithCallback:^(id status, BOOL success) {
+            if (!success) dispatch_semaphore_signal(refreshed);
+            else if (status == nil) { refreshOk = YES; dispatch_semaphore_signal(refreshed); }
+        }];
+        if (dispatch_semaphore_wait(refreshed, dispatch_time(DISPATCH_TIME_NOW, 180 * NSEC_PER_SEC)) || !refreshOk)
+            HANA_FAIL(@"Microsoft 로그인을 새로 고치지 못했어요. 계정을 다시 로그인해 주세요.");
+        NSString *token = account.authData[@"accessToken"] ?: [MicrosoftAuthenticator tokenDataOfProfile:account.authData[@"xuid"]][@"accessToken"];
+        if ([token isEqualToString:@"offline"]) HANA_FAIL(@"인터넷에 연결되어 있지 않아요. 와이파이나 데이터를 켜고 다시 시도해 주세요.");
+        NSString *uuid = [account.authData[@"profileId"] stringByReplacingOccurrencesOfString:@"-" withString:@""];
+        NSString *name = account.authData[@"username"];
+        if (!token.length || !isHex(uuid, 32) || !name.length) HANA_FAIL(@"계정 정보를 읽지 못했어요. 계정을 다시 로그인해 주세요.");
+
+        NSString *game = gameDirectory();
+        ensureDir(game);
+        progress(@"하나월드 접속 인증 중", 0.02f);
+        // 받은 표(15분·같은 IP)를 다시 써서 Mojang 에 너무 자주 묻지 않는다(안드로이드 11-20 429 사고). 앱 판이 바뀌면 새로 받는다.
+        NSString *ticketPath = [NSString stringWithFormat:@"%s/hana-ticket.json", getenv("AME_HOME")];
+        NSString *ticketKey = [NSString stringWithFormat:@"%@@%@", uuid, kClientVersion];
+        NSDictionary *saved = readJSON(ticketPath);
+        NSString *ticket = [saved[@"key"] isEqual:ticketKey] && [saved[@"expires"] doubleValue] > NSDate.date.timeIntervalSince1970 * 1000 ? saved[@"ticket"] : nil;
+        NSData *body = nil; NSHTTPURLResponse *reply = nil;
+        if (ticket) {
+            @try { body = fetch(request([kPatch stringByAppendingString:@"content.json"], ticket), 16 << 20, &reply); }
+            @catch (NSException *e) {
+                if (![e.name isEqualToString:@"HanaRejected"]) @throw;
+                ticket = nil; [NSFileManager.defaultManager removeItemAtPath:ticketPath error:nil];
+            }
+        }
+        if (!body) {
+            NSDictionary *nonce = fetchJSON([kPatch stringByAppendingString:@"nonce"]);
+            if (![nonce[@"gate"] isEqual:@"open"]) {
+                NSString *n = nonce[@"nonce"];
+                if (!isHex(n, 40)) HANA_FAIL(@"서버 인증 응답 형식이 달라요.");
+                NSString *serverId = [sha256Hex([[@"hanaworld-patch-join:" stringByAppendingString:n] dataUsingEncoding:NSUTF8StringEncoding]) substringToIndex:40];
+                NSMutableURLRequest *join = request(@"https://sessionserver.mojang.com/session/minecraft/join", nil);
+                join.HTTPMethod = @"POST";
+                [join setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+                join.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"accessToken": token, @"selectedProfile": uuid, @"serverId": serverId} options:0 error:nil];
+                fetch(join, 64 * 1024, nil);
+                NSString *query = [NSString stringWithFormat:@"auth?name=%@&nonce=%@&client=mobile&ver=%@",
+                    [name stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.alphanumericCharacterSet], n, kClientVersion];
+                NSDictionary *auth = fetchJSON([kPatch stringByAppendingString:query]);
+                ticket = auth[@"ticket"];
+                if (![ticket isKindOfClass:NSString.class]) HANA_FAIL(@"서버 인증 응답 형식이 달라요.");
+                writeText(ticketPath, jsonText(@{@"key": ticketKey, @"ticket": ticket,
+                    @"expires": @(NSDate.date.timeIntervalSince1970 * 1000 + [auth[@"expiresIn"] doubleValue] * 1000)}));
+            }
+            progress(@"서명된 모드팩 목록 확인 중", 0.04f);
+            body = fetch(request([kPatch stringByAppendingString:@"content.json"], ticket), 16 << 20, &reply);
+        }
+        if (!verify(body, [reply valueForHTTPHeaderField:@"X-Hana-Signature"])) HANA_FAIL(@"서버 모드팩 서명이 맞지 않아요.");
+        long long issued = verifyEnvelope(body, [reply valueForHTTPHeaderField:@"X-Hana-Issued"], [reply valueForHTTPHeaderField:@"X-Hana-Signature2"]);
+        NSDictionary *manifest = [NSJSONSerialization JSONObjectWithData:body options:0 error:nil];
+        if (![manifest isKindOfClass:NSDictionary.class] || ![manifest[@"loader"] isEqual:@"fabric"] || ![manifest[@"mcVersion"] isEqual:@"1.21.1"])
+            HANA_FAIL(@"이 앱과 서버의 마인크래프트 버전이 달라요. 앱을 최신 버전으로 올려 주세요.");
+        NSString *statePath = [game stringByAppendingPathComponent:@"hana/mobile-state.json"];
+        NSDictionary *previous = readJSON(statePath) ?: @{};
+        long long serial = [manifest[@"serial"] longLongValue];
+        if (issued < [previous[@"issued"] longLongValue] || serial < [previous[@"serial"] longLongValue])
+            HANA_FAIL(@"이전에 적용한 것보다 오래된 모드팩이라 멈췄어요.");
+        NSArray *list = manifest[@"list"];
+        if (![list isKindOfClass:NSArray.class] || list.count == 0 || list.count > 10000) HANA_FAIL(@"서버 모드팩 목록 크기가 이상해요.");
+        NSArray *priorFiles = previous[@"files"];
+        if ([priorFiles isKindOfClass:NSArray.class] && priorFiles.count > 20 && list.count * 10 < priorFiles.count * 7)
+            HANA_FAIL(@"서버 목록에서 파일이 한꺼번에 많이 빠졌어요. 지금 파일은 그대로 두었어요.");
+
+        NSString *stage = [game stringByAppendingPathComponent:@"hana/downloads"];
+        ensureDir(stage);
+        NSArray *skip = skipList();
+        NSMutableArray<NSDictionary *> *changed = [NSMutableArray array];
+        NSMutableSet<NSString *> *paths = [NSMutableSet set];
+        long long total = 0;
+        for (NSDictionary *entry in list) {
+            NSString *file = entry[@"file"];
+            if (![entry isKindOfClass:NSDictionary.class] || ![file isKindOfClass:NSString.class]) HANA_FAIL(@"모드팩 파일 정보가 이상해요.");
+            NSString *lower = file.lowercaseString; BOOL skipped = NO;
+            for (NSString *prefix in skip) if ([lower hasPrefix:prefix]) { skipped = YES; break; }
+            if (skipped) continue;
+            if ([paths containsObject:file]) HANA_FAIL(@"모드팩에 같은 경로가 두 번 있어요.");
+            [paths addObject:file];
+            NSString *dest = inside(game, file);
+            long long size = [entry[@"size"] longLongValue];
+            if (![entry[@"size"] isKindOfClass:NSString.class] || size < 0 || size > (1LL << 30) || !isHex(entry[@"sha1"], 40)) HANA_FAIL(@"모드팩 파일 정보가 이상해요.");
+            if ([entry[@"editable"] boolValue] && fileSize(dest) >= 0) continue;   // 유저가 고칠 수 있는 설정은 있으면 둔다
+            if (matches(dest, entry)) continue;
+            total += size; [changed addObject:entry];
+        }
+        __block long long done = 0;
+        for (NSUInteger i = 0; i < changed.count; i++) {
+            NSDictionary *entry = changed[i];
+            NSString *temp = [stage stringByAppendingPathComponent:entry[@"sha1"]];
+            NSString *head = [NSString stringWithFormat:@"모드팩 준비 %lu/%lu · ", (unsigned long)i + 1, (unsigned long)changed.count];
+            long long base = done; __block long long shownMB = -1;
+            void (^tick)(long long) = ^(long long bytes) {
+                long long mb = (base + bytes) >> 20;
+                if (mb == shownMB) return;
+                shownMB = mb;
+                progress([NSString stringWithFormat:@"%@%lld/%lld MB", head, mb, total >> 20], 0.05f + (total ? 0.75f * (base + bytes) / total : 0));
+            };
+            if (!matches(temp, entry)) download([kPatch stringByAppendingFormat:@"f/%@", entry[@"sha1"]], ticket, temp, [entry[@"size"] longLongValue], tick);
+            if (!matches(temp, entry)) {
+                [NSFileManager.defaultManager removeItemAtPath:temp error:nil];
+                HANA_FAIL(([NSString stringWithFormat:@"받은 파일 검사에 실패했어요: %@", [entry[@"file"] lastPathComponent]]));
+            }
+            done += fileSize(temp);
+        }
+        // 모두 받고 검사한 뒤에만 적용한다(중간에 끊기면 지금 파일 유지).
+        progress(@"검사한 모드팩 적용 중", 0.82f);
+        NSFileManager *fm = NSFileManager.defaultManager;
+        for (NSDictionary *entry in changed) {
+            NSString *dest = inside(game, entry[@"file"]);
+            ensureDir(dest.stringByDeletingLastPathComponent);
+            [fm removeItemAtPath:dest error:nil];
+            if (![fm copyItemAtPath:[stage stringByAppendingPathComponent:entry[@"sha1"]] toPath:dest error:nil]) HANA_FAIL(@"모드팩 파일을 넣지 못했어요. 휴대폰 저장 공간을 확인해 주세요.");
+        }
+        for (NSDictionary *entry in changed) [fm removeItemAtPath:[stage stringByAppendingPathComponent:entry[@"sha1"]] error:nil];
+        // 서버 목록에 없는 모드(옛 판·직접 넣은 것·휴대폰 제외 모드)는 지우지 않고 옆 폴더로 옮긴다.
+        NSString *modsDir = [game stringByAppendingPathComponent:@"mods"];
+        NSString *aside = [game stringByAppendingPathComponent:@"hana/removed-mods"];
+        for (NSString *jar in [fm contentsOfDirectoryAtPath:modsDir error:nil]) {
+            if (![jar.lowercaseString hasSuffix:@".jar"] || [paths containsObject:[@"/mods/" stringByAppendingString:jar]]) continue;
+            NSString *from = [modsDir stringByAppendingPathComponent:jar];
+            if (fileSize(from) < 0) continue;
+            ensureDir(aside);
+            [fm removeItemAtPath:[aside stringByAppendingPathComponent:jar] error:nil];
+            [fm moveItemAtPath:from toPath:[aside stringByAppendingPathComponent:jar] error:nil];
+        }
+        writeText([game stringByAppendingPathComponent:@"hana/sync-state.json"], jsonText(@{@"serial": @(serial), @"rev": manifest[@"rev"] ?: @""}));
+        writeText([game stringByAppendingPathComponent:@"hana/manifest.json"], [[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding]);
+        writeText(statePath, jsonText(@{@"issued": @(issued), @"serial": @(serial), @"files": paths.allObjects}));
+
+        progress(@"폰 설정 맞추는 중", 0.9f);
+        NSString *setupPath = [game stringByAppendingPathComponent:@"hana/ios-setup.json"];
+        if ([readJSON(setupPath)[@"options"] intValue] < 1) {
+            applyOptions(game);
+            writeText(setupPath, jsonText(@{@"options": @1}));
+        }
+        seedServers(game);
+        // ponytail: 실행표(config/hana-launch/<uuid>.ticket)는 서버 hana-launch 가 mode=off 라 아직 안 만든다. 켜게 되면 키를 앱 안에 두지 말고 8163 에서 받는 방식으로.
+        progress(@"게임 실행 준비 완료", 1);
+        return nil;
+    } @catch (NSException *e) {
+        if ([e.name hasPrefix:@"Hana"]) return e.reason;
+        return [NSString stringWithFormat:@"준비 중 오류가 났어요: %@", e.reason];
+    }
+}
