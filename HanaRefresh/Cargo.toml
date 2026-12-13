@@ -12,7 +12,7 @@ crate-type = ["staticlib"]
 
 [dependencies]
 isideload = { version = "=0.6.0", default-features = false, features = ["install", "fs-storage", "tokio-mt"] }
-idevice = { version = "=0.1.68", default-features = false, features = ["ring", "tcp", "misagent"] }
+idevice = { version = "=0.1.68", default-features = false, features = ["ring", "tcp", "misagent", "remote_pairing", "tunnel_tcp_stack", "rsd"] }
 em_proxy = { git = "https://github.com/SideStore/em_proxy", rev = "6e117e140ca7cff4ff106bdefa18147552a0e592" }
 rootcause = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

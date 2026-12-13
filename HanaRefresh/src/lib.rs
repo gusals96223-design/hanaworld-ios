@@ -1,15 +1,18 @@
 //! 하나월드 앱 안 7일 갱신.
 //! 무료 애플 계정 앱은 프로필이 7일이면 끝난다. 인증서(1년)는 그대로 두고 새 프로필만 받아
 //! 이 폰에 설치하면 앱을 다시 깔지 않아도 7일이 다시 시작된다(SideStore 0.6 과 같은 방식).
-//! PC 없이: 애플 서버(HTTPS) + 원격 anisette + em_proxy 터널로 자기 폰 lockdown(misagent).
+//! PC 없이: 애플 서버(HTTPS) + 원격 anisette + em_proxy 터널로 자기 폰 원격 짝(RSD) misagent. JIT(StikJIT)과 같은 길.
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use idevice::{
-    pairing_file::PairingFile, provider::TcpProvider, services::misagent::MisagentClient,
-    IdeviceService,
+    misagent::MisagentClient,
+    remote_pairing::{connect_tls_psk_tunnel_native, RemotePairingClient, RpPairingFile, RpPairingSocket},
+    rsd::RsdHandshake,
+    tcp::adapter::Adapter,
+    RsdService,
 };
 use isideload::{
     anisette::{remote_v3::RemoteV3AnisetteProvider, AnisetteClientInfo},
@@ -164,18 +167,22 @@ async fn run(req: Req, cb: Cb) -> Result<i64, (&'static str, String)> {
         .unwrap_or(0);
     let bytes: Vec<u8> = profile.encoded_profile.into();
 
-    let pairing = PairingFile::read_from_file(&req.pairing_file).map_err(|e| ("device", e.to_string()))?;
-    let addr = req.device_ip.parse().map_err(|_| ("device", "bad ip".to_string()))?;
-    // 하나월드 전용 51830(HanaWorldJIT.conf). 51820 은 SideStore 가 잠든 채 잡고 있어 터널이 죽는다(12-13 실측).
+    // pairingFile.plist 는 설치기가 lockdown 짝 + 원격 짝(RP)을 한 dict 로 합친 것. iOS 27 은 터널 위 lockdown TLS 를
+    // 받지 않아 'socket io failed' 가 났다(12-13). JIT 처럼 RP 로 터널을 열고 그 안의 misagent(RSD)에 넣는다.
+    let file = std::fs::read(&req.pairing_file).map_err(|e| ("device", e.to_string()))?;
+    RpPairingFile::from_bytes(&file).map_err(|e| ("device", format!("rp pairing: {e}")))?;
+    let ip: std::net::IpAddr = req.device_ip.parse().map_err(|_| ("device", "bad ip".to_string()))?;
+    let addr = std::net::SocketAddr::new(ip, 49152); // 기기 원격 짝 포트(StikJIT rsdPort 기본값)
     let rc = unsafe { em_proxy::start_emotional_damage(c"127.0.0.1:51830".as_ptr()) };
     let started = rc == 0;
     let mut last = String::new();
     let res = tokio::time::timeout(Duration::from_secs(30), async {
         // 새 프록시는 WireGuard 앱의 다음 핸드셰이크(보통 5초 안)를 기다려야 해서, 빨리 실패하면 다시 붙는다.
         loop {
-            let prov = TcpProvider { addr, scope_id: None, pairing_file: pairing.clone(), label: "HanaRefresh".to_string() };
-            match MisagentClient::connect(&prov).await {
-                Ok(mut mis) => break mis.install(bytes.clone()).await,
+            match install_rsd(&file, addr, bytes.clone()).await {
+                Ok(()) => break Ok(()),
+                // 짝을 거절당하면 다시 해도 같다. 연결 실패만 다시.
+                Err(e @ Fail::Pairing(_)) => break Err(e),
                 Err(e) => last = format!("{e:?}"), // Debug: io 오류 종류(거절·도달 불가·끊김)까지 보이게
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -191,4 +198,45 @@ async fn run(req: Req, cb: Cb) -> Result<i64, (&'static str, String)> {
         Ok(Err(e)) => Err(("device", format!("{e:?}{port}"))),
         Err(_) => Err(("device", format!("timeout {last}{port}"))),
     }
+}
+
+#[derive(Debug)]
+enum Fail {
+    Net(String),
+    Pairing(String),
+    Device(idevice::IdeviceError),
+}
+impl From<idevice::IdeviceError> for Fail {
+    fn from(e: idevice::IdeviceError) -> Self {
+        Fail::Device(e)
+    }
+}
+impl From<std::io::Error> for Fail {
+    fn from(e: std::io::Error) -> Self {
+        Fail::Net(format!("{e:?}"))
+    }
+}
+
+/// 원격 짝 확인 → TLS-PSK 터널 → 터널 안 RSD → misagent 에 프로필 설치.
+/// 같은 idevice 0.1.68 로 iOS 27 에서 돌아가는 madeira SigningRefresh 의 순서를 따랐다.
+async fn install_rsd(file: &[u8], addr: std::net::SocketAddr, profile: Vec<u8>) -> Result<(), Fail> {
+    let mut rp = RpPairingFile::from_bytes(file)?;
+    let stream = tokio::net::TcpStream::connect(addr).await?;
+    let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), "HanaRefresh");
+    // verify 만. connect() 는 거절되면 새 짝 맺기(PIN)로 넘어가 아무도 못 보는 코드를 기다린다.
+    client.attempt_pair_verify().await.map_err(|e| Fail::Pairing(format!("verify {e:?}")))?;
+    client.validate_pairing(&mut rp).await.map_err(|e| Fail::Pairing(format!("validate {e:?}")))?;
+    let port = client.create_tcp_listener().await?;
+    let stream = tokio::net::TcpStream::connect((addr.ip(), port)).await?;
+    let tunnel = connect_tls_psk_tunnel_native(stream, client.encryption_key()).await?;
+    let parse = |s: &str| s.parse::<std::net::IpAddr>().map_err(|e| Fail::Net(format!("tunnel addr {e}")));
+    let (ours, theirs) = (parse(&tunnel.info.client_address)?, parse(&tunnel.info.server_address)?);
+    let (mtu, rsd_port) = (tunnel.info.mtu as usize, tunnel.info.server_rsd_port);
+    let mut adapter = Adapter::new(Box::new(tunnel.into_inner()), ours, theirs);
+    adapter.set_mss(mtu.saturating_sub(60));
+    let mut adapter = adapter.to_async_handle();
+    let mut handshake = RsdHandshake::new(adapter.connect(rsd_port).await?).await?;
+    let mut mis = MisagentClient::connect_rsd(&mut adapter, &mut handshake).await?;
+    mis.install(profile).await?;
+    Ok(())
 }
