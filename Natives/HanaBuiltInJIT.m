@@ -5,6 +5,8 @@
 
 #import "HanaBuiltInJIT.h"
 #import <dlfcn.h>
+#import <ifaddrs.h>
+#import <arpa/inet.h>
 
 @interface NSObject (HanaNSExtensionShim)
 + (id)extensionWithIdentifier:(NSString *)identifier error:(NSError **)error;
@@ -14,6 +16,7 @@
 - (void)setRequestInterruptionBlock:(void (^)(NSUUID *uuid))block;
 @end
 
+static BOOL tunnelConfirmed; // 사용자가 '켰어요'를 누르면 재기 틀려도 막지 않는다
 static NSMutableArray *runningExtensions; // 요청이 끝날 때까지 NSExtension 을 붙잡아 둔다
 
 @implementation HanaBuiltInJIT
@@ -85,6 +88,38 @@ static NSMutableArray *runningExtensions; // 요청이 끝날 때까지 NSExtens
     [ext beginExtensionRequestWithInputItems:@[item] completion:^(NSUUID *uuid) {
         if (!uuid) finish(NO, @"JIT 도우미가 시작되지 않았어요.");
     }];
+}
+
++ (BOOL)tunnelUp {
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0) return YES; // 못 재면 막지 않는다
+    BOOL up = NO;
+    for (struct ifaddrs *i = list; i && !up; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+        char buf[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &((struct sockaddr_in *)i->ifa_addr)->sin_addr, buf, sizeof buf);
+        up = strcmp(buf, "10.7.0.10") == 0; // HanaWorld.conf(= SideStore.conf) 의 Address
+    }
+    freeifaddrs(list);
+    return up;
+}
+
++ (BOOL)askTunnelFrom:(UIViewController *)vc retry:(void (^)(void))retry {
+    if (tunnelConfirmed || self.unavailableReason || self.tunnelUp) return NO;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"WireGuard 를 켜 주세요"
+        message:@"게임을 빠르게 돌리려면 WireGuard 앱에서 HanaWorld 연결을 켜야 해요.\n처음이면 '설정 넣기'를 누르고 WireGuard 를 고르세요."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"설정 넣기" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSURL *conf = [NSBundle.mainBundle URLForResource:@"HanaWorld" withExtension:@"conf"];
+        UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[conf] applicationActivities:nil];
+        share.popoverPresentationController.sourceView = vc.view;
+        share.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(vc.view.bounds), CGRectGetMidY(vc.view.bounds), 1, 1);
+        share.completionWithItemsHandler = ^(UIActivityType t, BOOL done, NSArray *items, NSError *e) { retry(); };
+        [vc presentViewController:share animated:YES completion:nil];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"켰어요" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) { tunnelConfirmed = YES; retry(); }]];
+    [vc presentViewController:alert animated:YES completion:nil];
+    return YES;
 }
 
 @end

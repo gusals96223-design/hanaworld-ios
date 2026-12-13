@@ -467,6 +467,9 @@ static __weak UIAlertController *hanaJITAlert;
         handler();
         return;
     } else if (@available(iOS 17.4, *)) {
+        // 하나월드: 앱 안 JIT 는 WireGuard 터널이 있어야 한다. 꺼져 있으면 먼저 켜게 하고 다시 온다.
+        __weak typeof(self) weakSelf = self;
+        if ([HanaBuiltInJIT askTunnelFrom:self retry:^{ [weakSelf invokeAfterJITEnabled:handler]; }]) return;
         NSString *scriptDataString = @"";
         NSString *scriptBase64 = @"";
         if(DeviceHasJITFlags(JIT_FLAG_FORCE_MIRRORED | JIT_FLAG_HAS_TXM)) {
