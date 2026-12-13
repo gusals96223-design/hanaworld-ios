@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26   # 원판이 iOS 26 기능(sharesBackground 등)을 써서 Xcode 26 SDK 가 있어야 함
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +25,8 @@ jobs:
       - name: Build ipa (slimmed = no bundled JRE, sideload entitlements)
         run: |
           export PATH="$(brew --prefix)/opt/make/libexec/gnubin:$PATH"
+          ls -d /Applications/Xcode*.app
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
           xcodebuild -version
           make -j$(sysctl -n hw.ncpu) package PLATFORM=2 SLIMMED=1 BOOTJDK="$JAVA_HOME/bin"
           ls -la artifacts
