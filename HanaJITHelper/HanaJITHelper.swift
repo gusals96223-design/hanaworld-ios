@@ -22,9 +22,11 @@ private enum Work {
     static func startProxy() throws {
         if !proxyStarted {
             let rc = start_emotional_damage("127.0.0.1:51820")
-            // -4 = 이미 누가 그 포트를 잡음(예: SideStore 가 켜 둔 em_proxy). 그 터널을 같이 쓴다.
-            guard rc == 0 || rc == -4 else { throw fail(10, "em_proxy 시작 실패(\(rc))") }
-            proxyStarted = rc == 0
+            // -4 = 다른 앱(SideStore·StikDebug)이 그 포트를 잡음. 하나월드가 앞에 있는 동안 그 앱은
+            // 멈춰 있어 터널이 답하지 않는다(12-13 실측: SideStore 멈춤 → 12초 연결 정지).
+            if rc == -4 { throw fail(11, "SideStore 나 StikDebug 가 뒤에 켜져 있어요. 앱 전환 화면에서 두 앱을 위로 밀어 닫고 다시 눌러 주세요.") }
+            guard rc == 0 else { throw fail(10, "em_proxy 시작 실패(\(rc))") }
+            proxyStarted = true
         }
     }
 
