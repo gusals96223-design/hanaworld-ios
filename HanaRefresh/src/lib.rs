@@ -2,8 +2,12 @@
 //! 무료 애플 계정 앱은 프로필이 7일이면 끝난다. 인증서(1년)는 그대로 두고 새 프로필만 받아
 //! 이 폰에 설치하면 앱을 다시 깔지 않아도 7일이 다시 시작된다(SideStore 0.6 과 같은 방식).
 //! PC 없이: 애플 서버(HTTPS) + 원격 anisette + em_proxy 터널로 자기 폰 원격 짝(RSD) misagent. JIT(StikJIT)과 같은 길.
+//! ipa_url 이 오면 앱 새 판: 공개 릴리스 ipa 를 받아 이 폰에서 서명(isideload)하고 같은 터널로 AFC+installation_proxy 설치.
+//! 새로 서명한 앱엔 새 프로필이 들어가므로 업데이트가 곧 7일 연장이다.
 
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::io::Write;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -17,9 +21,22 @@ use idevice::{
 use isideload::{
     anisette::{remote_v3::RemoteV3AnisetteProvider, AnisetteClientInfo},
     auth::apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse},
-    dev::{app_ids::AppIdsApi, developer_session::DeveloperSession, teams::TeamsApi},
-    util::fs_storage::FsStorage,
+    dev::{
+        app_ids::AppIdsApi,
+        developer_session::DeveloperSession,
+        teams::{DeveloperTeam, TeamsApi},
+    },
+    sideload::{
+        builder::{ExtensionsBehavior, ExtensionsBehaviorSelection},
+        SideloaderBuilder,
+    },
+    util::{
+        callbacks::{ExtensionsBehaviorCallbackBox, MaxCertsCallbackBox},
+        fs_storage::FsStorage,
+        storage::SideloadingStorage,
+    },
 };
+use sha2::{Digest, Sha256};
 use serde::Deserialize;
 
 /// 2단계 인증 코드 묻기. params_json 을 받아 malloc 한 문자열을 돌려준다(이쪽에서 free).
@@ -37,6 +54,12 @@ struct Req {
     pairing_file: String,
     bundle_id: String,
     device_ip: String,
+    /// 있으면 앱 새 판을 받아 다시 설치(없으면 프로필만 연장).
+    #[serde(default)]
+    ipa_url: Option<String>,
+    /// PC 설치기가 Documents 에 넣어 준 인증서 개인 키(pkcs8 der) 경로.
+    #[serde(default)]
+    cert_key: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -48,7 +71,7 @@ unsafe impl Send for Cb {}
 unsafe impl Sync for Cb {}
 
 /// 갱신 한 번. 오래 걸리니 메인 스레드가 아닌 곳에서 부른다(cb 가 화면을 기다리므로).
-/// 돌려주는 JSON: {"ok":true,"expires":유닉스초} 또는 {"ok":false,"step":"cancel|auth|login|apple|device","error":"..."}.
+/// 돌려주는 JSON: {"ok":true,"expires":유닉스초} 또는 {"ok":false,"step":"cancel|auth|login|apple|download|sign|install|device","error":"..."}.
 /// auth = 애플이 계정을 거절(비밀번호 등), login = 그 밖 로그인 실패(인터넷·anisette).
 /// 돌려받은 문자열은 hana_refresh_free 로 푼다.
 #[no_mangle]
@@ -148,6 +171,15 @@ async fn run(req: Req, cb: Cb) -> Result<i64, (&'static str, String)> {
         .or(teams.first())
         .cloned()
         .ok_or(("apple", "no team".to_string()))?;
+    if let Some(url) = req.ipa_url.clone().filter(|u| !u.is_empty()) {
+        let app = sign_new_build(&req, dev, team, &url).await?;
+        let res = deliver(&req, Job::App(app.clone())).await;
+        let _ = std::fs::remove_dir_all(&app);
+        res?;
+        // ponytail: 새 프로필 만료일 대신 7일 뒤. 앱이 다시 켜지면 embedded.mobileprovision 에서 정확한 날을 읽는다.
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        return Ok(now + 7 * 86400);
+    }
     let app_id = dev
         .list_app_ids(&team, None)
         .await
@@ -165,7 +197,64 @@ async fn run(req: Req, cb: Cb) -> Result<i64, (&'static str, String)> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let bytes: Vec<u8> = profile.encoded_profile.into();
+    deliver(&req, Job::Profile(profile.encoded_profile.into())).await?;
+    Ok(expires)
+}
+
+/// 새 판 받기 → 이 폰에서 서명. 서명된 .app 폴더 경로를 돌려준다.
+async fn sign_new_build(
+    req: &Req,
+    dev: DeveloperSession,
+    team: DeveloperTeam,
+    url: &str,
+) -> Result<PathBuf, (&'static str, String)> {
+    let store = PathBuf::from(&req.storage_dir);
+    let email = req.email.to_lowercase();
+    let fs = FsStorage::new(store.clone());
+    // PC 설치기의 키를 쓰면 설치기가 만든 'iloader' 인증서를 그대로 다시 써서 무료 계정 인증서 한도에 안 걸린다.
+    if let Some(path) = req.cert_key.as_deref() {
+        if let Ok(key) = std::fs::read(path) {
+            let name = format!("{}/key", hex::encode(Sha256::digest(email.as_bytes())));
+            fs.store_data(&name, &key).map_err(|e| ("sign", format!("key {e:?}")))?;
+            let _ = std::fs::remove_file(path); // Documents(파일 앱에 보임)에 개인 키를 남기지 않는다
+        }
+    }
+
+    let dl = |e: reqwest::Error| ("download", format!("{e:?}"));
+    let ipa = store.join("update.ipa");
+    let mut resp = reqwest::Client::new()
+        .get(url)
+        .send()
+        .await
+        .map_err(dl)?
+        .error_for_status()
+        .map_err(dl)?;
+    let mut out = std::fs::File::create(&ipa).map_err(|e| ("download", e.to_string()))?;
+    while let Some(chunk) = resp.chunk().await.map_err(dl)? {
+        out.write_all(&chunk).map_err(|e| ("download", e.to_string()))?;
+    }
+    drop(out);
+
+    // 설치기(installer/src-tauri/src/account.rs)와 같은 설정. 인증서 한도에 걸리면 남의 인증서를 지우지 않고 실패(MaxCertsBehavior 기본 Error).
+    let mut sideloader = SideloaderBuilder::<MaxCertsCallbackBox, ExtensionsBehaviorCallbackBox>::new(dev, email)
+        .machine_name("iloader".into())
+        .storage(Box::new(fs))
+        .extensions_behavior(ExtensionsBehaviorSelection::Fixed(ExtensionsBehavior::ReuseMain))
+        .build();
+    let signed = sideloader
+        .sign_app(ipa.clone(), Some(team), true, None::<fn(f32) -> std::future::Ready<()>>, None, None)
+        .await;
+    let _ = std::fs::remove_file(&ipa);
+    signed.map(|(app, _)| app).map_err(|e| ("sign", format!("{e:?}")))
+}
+
+enum Job {
+    Profile(Vec<u8>),
+    App(PathBuf),
+}
+
+/// em_proxy 를 켜고 터널로 이 폰에 넣는다(프로필 또는 앱).
+async fn deliver(req: &Req, job: Job) -> Result<(), (&'static str, String)> {
 
     // pairingFile.plist 는 설치기가 lockdown 짝 + 원격 짝(RP)을 한 dict 로 합친 것. iOS 27 은 터널 위 lockdown TLS 를
     // 받지 않아 'socket io failed' 가 났다(12-13). JIT 처럼 RP 로 터널을 열고 그 안의 misagent(RSD)에 넣는다.
@@ -176,13 +265,15 @@ async fn run(req: Req, cb: Cb) -> Result<i64, (&'static str, String)> {
     let rc = unsafe { em_proxy::start_emotional_damage(c"127.0.0.1:51830".as_ptr()) };
     let started = rc == 0;
     let mut last = String::new();
-    let res = tokio::time::timeout(Duration::from_secs(30), async {
+    // 앱은 수백 MB 를 터널로 올리므로 길게.
+    let limit = if matches!(job, Job::App(_)) { 1200 } else { 30 };
+    let res = tokio::time::timeout(Duration::from_secs(limit), async {
         // 새 프록시는 WireGuard 앱의 다음 핸드셰이크(보통 5초 안)를 기다려야 해서, 빨리 실패하면 다시 붙는다.
         loop {
-            match install_rsd(&file, addr, bytes.clone()).await {
+            match install_rsd(&file, addr, &job).await {
                 Ok(()) => break Ok(()),
                 // 짝을 거절당하면 다시 해도 같다. 연결 실패만 다시.
-                Err(e @ Fail::Pairing(_)) => break Err(e),
+                Err(e @ (Fail::Pairing(_) | Fail::Install(_))) => break Err(e),
                 Err(e) => last = format!("{e:?}"), // Debug: io 오류 종류(거절·도달 불가·끊김)까지 보이게
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -194,7 +285,8 @@ async fn run(req: Req, cb: Cb) -> Result<i64, (&'static str, String)> {
     }
     let port = if started { String::new() } else { format!(" (51830 busy {rc})") };
     match res {
-        Ok(Ok(())) => Ok(expires),
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(Fail::Install(m))) => Err(("install", m)),
         Ok(Err(e)) => Err(("device", format!("{e:?}{port}"))),
         Err(_) => Err(("device", format!("timeout {last}{port}"))),
     }
@@ -204,6 +296,7 @@ async fn run(req: Req, cb: Cb) -> Result<i64, (&'static str, String)> {
 enum Fail {
     Net(String),
     Pairing(String),
+    Install(String),
     Device(idevice::IdeviceError),
 }
 impl From<idevice::IdeviceError> for Fail {
@@ -217,9 +310,9 @@ impl From<std::io::Error> for Fail {
     }
 }
 
-/// 원격 짝 확인 → TLS-PSK 터널 → 터널 안 RSD → misagent 에 프로필 설치.
+/// 원격 짝 확인 → TLS-PSK 터널 → 터널 안 RSD → misagent 에 프로필 설치(또는 AFC+installation_proxy 로 앱 설치).
 /// 같은 idevice 0.1.68 로 iOS 27 에서 돌아가는 madeira SigningRefresh 의 순서를 따랐다.
-async fn install_rsd(file: &[u8], addr: std::net::SocketAddr, profile: Vec<u8>) -> Result<(), Fail> {
+async fn install_rsd(file: &[u8], addr: std::net::SocketAddr, job: &Job) -> Result<(), Fail> {
     let mut rp = RpPairingFile::from_bytes(file)?;
     let stream = tokio::net::TcpStream::connect(addr).await?;
     let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), "HanaRefresh");
@@ -236,7 +329,14 @@ async fn install_rsd(file: &[u8], addr: std::net::SocketAddr, profile: Vec<u8>) 
     adapter.set_mss(mtu.saturating_sub(60));
     let mut adapter = adapter.to_async_handle();
     let mut handshake = RsdHandshake::new(adapter.connect(rsd_port).await?).await?;
-    let mut mis = MisagentClient::connect_rsd(&mut adapter, &mut handshake).await?;
-    mis.install(profile).await?;
+    match job {
+        Job::Profile(profile) => {
+            let mut mis = MisagentClient::connect_rsd(&mut adapter, &mut handshake).await?;
+            mis.install(profile.clone()).await?;
+        }
+        Job::App(path) => isideload::sideload::install::install_app_rsd(&mut adapter, &mut handshake, path, |_| {})
+            .await
+            .map_err(|e| Fail::Install(format!("{e:?}")))?,
+    }
     Ok(())
 }

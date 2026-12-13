@@ -1,9 +1,12 @@
 name: HanaWorld iOS build
 
 # 하나월드 아이폰 접속기 빌드. 원판 workflow 는 원작 팀 전용 맥(J316sAP)이라 *.upstream 으로 꺼 둠.
-# ponytail: 비공개 저장소의 macOS 러너는 무료 분량을 10배로 깎아 먹는다 — 손으로만 돌린다(push 자동 빌드 없음).
+# 손으로 돌릴 때만 빌드한다. 돌리면 공개 릴리스 b<판 번호> 로 올라가고, 폰 앱이 켜질 때 그 판을 받으라고 묻는다(HanaRefresh.m).
 on:
   workflow_dispatch:
+
+permissions:
+  contents: write   # 릴리스 올리기
 
 jobs:
   build:
@@ -61,6 +64,7 @@ jobs:
           ls -d /Applications/Xcode*.app
           sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
           xcodebuild -version
+          echo "$GITHUB_RUN_NUMBER" > Natives/resources/hana-build.txt   # 앱이 자기 판 번호로 읽는다
           make -j$(sysctl -n hw.ncpu) package PLATFORM=2 SLIMMED=1 BOOTJDK="$JAVA_HOME/bin"
           ls -la artifacts
 
@@ -71,3 +75,15 @@ jobs:
             artifacts/*.ipa
             artifacts-lock.txt
           retention-days: 14
+
+      # 폰 앱의 새 판 받기가 쓰는 공개 릴리스. 전체판(JRE 포함)만 올린다. 소스는 이 저장소(AGPL·GPL).
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          IPA=artifacts/org.angelauramc.amethyst-1.0-ios.ipa
+          test -f "$IPA"
+          shasum -a 256 "$IPA"
+          gh release create "b$GITHUB_RUN_NUMBER" "$IPA" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "하나월드 아이폰 b$GITHUB_RUN_NUMBER" --notes "커밋 $GITHUB_SHA"

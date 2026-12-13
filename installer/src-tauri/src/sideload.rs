@@ -5,7 +5,9 @@ use crate::{
     error::AppError,
     operation::Operation,
     pairing::{get_sidestore_info, hana_bundle_id, place_file},
+    secure_storage::create_sideloading_storage,
 };
+use sha2::{Digest, Sha256};
 use isideload::{
     sideload::{application::SpecialApp, sideloader::Sideloader},
     util::callbacks::{ExtensionsBehaviorCallbackBox, MaxCertsCallbackBox},
@@ -252,6 +254,7 @@ pub async fn install_hana_operation(
             None => return op.fail("install", AppError::NoDeviceSelected),
         }
     };
+    let sideloader_ref: &SideloaderMutex = sideloader_state.inner(); // 설치 뒤 인증서 키 꺼낼 때 씀
     op.fail_if_err("install", sideload(device_state, sideloader_state, path).await)?;
     op.move_on("install", "pairing")?;
     let bundle_id = op.fail_if_err("pairing", hana_bundle_id(&device.info).await)?;
@@ -262,8 +265,27 @@ pub async fn install_hana_operation(
     )?;
     op.fail_if_err(
         "pairing",
-        place_file(device.pairing, &provider, bundle_id, "pairingFile.plist".into()).await,
+        place_file(device.pairing, &provider, bundle_id.clone(), "pairingFile.plist".into()).await,
     )?;
+    // 폰 앱이 새 판을 받아 스스로 서명할 때 이 설치기 인증서('iloader')를 다시 쓰게 개인 키를 넘긴다.
+    // 없으면 폰이 새 인증서를 만들다 무료 계정 한도(2개)에 걸린다. 앱이 읽자마자 Documents 에서 지운다.
+    let email = sideloader_ref
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.get_email().to_lowercase());
+    if let Some(email) = email {
+        let name = format!("{}/key", hex::encode(Sha256::digest(email.as_bytes())));
+        if let Ok(Some(key)) = create_sideloading_storage(&handle).and_then(|st| {
+            st.retrieve_data(&name)
+                .map_err(|e| AppError::Misc(format!("cert key: {e:?}")))
+        }) {
+            op.fail_if_err(
+                "pairing",
+                place_file(key, &provider, bundle_id, "HanaRefresh-cert.key".into()).await,
+            )?;
+        }
+    }
     op.complete("pairing")?;
     Ok(())
 }
