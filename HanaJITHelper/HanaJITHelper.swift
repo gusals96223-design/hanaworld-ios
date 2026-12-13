@@ -30,6 +30,12 @@ private enum Work {
         }
     }
 
+    /// 일이 끝나면 포트를 놓는다. 확장은 끝난 뒤 멈춘 채 남아 있어, 잡고 있으면
+    /// 앱 기간 연장(HanaRefresh)의 터널이 답 없는 프록시로 간다(12-13 폰 실측: 연장 device 실패).
+    static func stopProxy() {
+        if proxyStarted { stop_emotional_damage(); proxyStarted = false }
+    }
+
     static func handle(_ info: [AnyHashable: Any]) -> [String: Any] {
         let manager = FileManager.default
         let root = manager.urls(for: .libraryDirectory, in: .userDomainMask)[0]
@@ -45,6 +51,7 @@ private enum Work {
             defer { try? manager.removeItem(at: pairingURL) }
 
             try startProxy()
+            defer { stopProxy() }
 
             guard let pid = (info["pid"] as? NSNumber)?.int32Value,
                   let script = info["script"] as? String, !script.isEmpty else {
