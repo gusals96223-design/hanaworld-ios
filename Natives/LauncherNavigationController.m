@@ -297,7 +297,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
 
     // 하나: 게임이 '디스코드 안 이어짐'이라고 알려 준 계정이면 먼저 묻는다(안드로이드·PC 와 같은 규칙). 답한 뒤 다시 여기로 온다.
     NSString *hanaVersion = PLProfiles.current.profiles[self.versionTextField.text][@"lastVersionId"];
-    if ([hanaVersion isEqualToString:HanaVersionId] && HanaDiscordBeforePlay(self, ^{ [self launchMinecraft:sender]; })) {
+    if ([hanaVersion isEqualToString:HanaVersionId] && HanaDiscordBeforePlay(currentVC(), ^{ [self launchMinecraft:sender]; })) {
         return;
     }
 

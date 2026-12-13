@@ -4,6 +4,7 @@
 #import "LauncherNavigationController.h"
 #import "LauncherPreferences.h"
 #import "utils.h"
+#import "hana/HanaHome.h"
 
 extern NSMutableDictionary *prefDict;
 
@@ -30,6 +31,13 @@ extern NSMutableDictionary *prefDict;
     [self changeDisplayModeForSize:self.view.frame.size];
     
     self.maximumPrimaryColumnWidth = self.view.bounds.size.width * 0.95;
+    HanaHomeAttach(self); // 하나: 안드로이드와 같은 첫 화면을 맨 위에 덮는다
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    // 사이드바 접기·펴기 때 원래 화면이 다시 붙어도 하나 첫 화면이 맨 위에 있게
+    [self.view bringSubviewToFront:[self.view viewWithTag:HanaHomeTag]];
 }
 
 - (void)splitViewController:(UISplitViewController *)svc willChangeToDisplayMode:(UISplitViewControllerDisplayMode)displayMode {
