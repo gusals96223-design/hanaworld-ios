@@ -53,7 +53,8 @@
     [super viewWillAppear:animated];
 
     // Put navigation buttons back in place if we're first of the navigation controller
-    if (self.hasDetail && self.navigationController) {
+    // 하나 첫 화면에서 따로 띄우면 옆 메뉴(splitViewController)가 없어 계정 단추가 nil → 배열 만들다 죽음, 닫기 단추도 지켜야 함
+    if (self.hasDetail && self.navigationController && self.splitViewController) {
         self.navigationItem.rightBarButtonItems = @[[sidebarViewController drawAccountButton], [self drawHelpButton]];
     }
 
