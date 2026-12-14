@@ -453,23 +453,98 @@ static void *ProgressObserverContext = &ProgressObserverContext;
     });
 }
 
-// 앱 안 JIT 가 실패했을 때 이유를 띄울 대기 창
+// 앱 안 JIT 대기 창과 그 버튼
 static __weak UIAlertController *hanaJITAlert;
+static __weak UIAlertAction *hanaJITDetailAction, *hanaJITRetryAction;
+static NSString *hanaJITDetail; // 영어 원문. 대기 창엔 안 보이고 '자세히'에서만 보인다
+static NSInteger hanaJITResets; // 휴대폰이 연결을 끊은 횟수(연달아)
 
-// 하나월드: 앱 안 JIT 를 켜고, 실패하면 쉬운 안내를 띄운 채 3초 뒤 다시 시도한다(StikDebug 로 넘기지 않음).
+// 하나월드: 앱 안 JIT 를 켜고, 실패하면 쉬운 안내를 띄운 채 다시 시도한다(StikDebug 로 넘기지 않음).
+// 도우미는 매번 em_proxy 를 열고 닫으며, 다음 시도는 앞 시도가 끝난 뒤에만 시작한다.
 - (void)hanaTryJIT:(NSString *)script {
     __weak typeof(self) weakSelf = self;
     [HanaBuiltInJIT enableForPID:getpid() scriptBase64:script completion:^(BOOL ok, NSString *message) {
         if (ok || isJITEnabled(false)) return;
-        // 10.7.0.1 연결 시간 초과 = 뒤에 남은 SideStore·StikDebug 가 통로를 잡고 있음(12-13·12-14 실기기)
-        BOOL blocked = [message containsString:@"10.7.0.1"] || [message containsString:@"Timed out"];
-        hanaJITAlert.message = blocked
-            ? @"빠른 실행(JIT) 연결이 막혔어요.\n\n앱 전환 화면에서 SideStore·StikDebug 같은 다른 JIT 앱을 위로 밀어 닫아 주세요. WireGuard 의 HanaWorldJIT 는 켜 두세요.\n\n닫으면 저절로 다시 연결해요."
-            : [NSString stringWithFormat:@"빠른 실행(JIT)을 켜지 못했어요.\n%@\n\n잠시 뒤 저절로 다시 시도해요.", message];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        message = message ?: @"";
+        hanaJITDetail = message;
+        hanaJITDetailAction.enabled = message.length > 0;
+        // RSD 터널을 맺다가 휴대폰이 끊음(ECONNRESET, 12-15 실기기). 유력한 원인: 짝 확인이 거절되면 idevice 가 PIN 없이
+        // 새 짝 맺기로 넘어가고 휴대폰이 끊는다(실기기 로그로 확정 못 함). 그러면 같은 짝 정보로는 계속 끊기니
+        // 3번 이어지면 자동 시도를 멈추고 할 일을 보인다.
+        BOOL reset = [message containsString:@"ConnectionReset"] || [message containsString:@"Connection reset"]
+            || [message containsString:@"Broken pipe"];
+        hanaJITResets = reset ? hanaJITResets + 1 : 0;
+        NSTimeInterval wait = 3;
+        BOOL stop = NO;
+        NSString *text;
+        if ([message containsString:@"10.7.0.1"] || [message containsString:@"Timed out"]) {
+            // 10.7.0.1 연결 시간 초과 = 뒤에 남은 SideStore·StikDebug 가 통로를 잡고 있음(12-13·12-14 실기기)
+            text = @"빠른 실행(JIT) 연결이 막혔어요.\n\n앱 전환 화면에서 SideStore·StikDebug 같은 다른 JIT 앱을 위로 밀어 닫아 주세요. WireGuard 의 HanaWorldJIT 는 켜 두세요.\n\n닫으면 저절로 다시 연결해요.";
+        } else if (reset && hanaJITResets >= 3) {
+            stop = YES;
+            text = @"빠른 실행(JIT) 연결이 자꾸 끊겨요.\n\n1. 다른 JIT 앱(SideStore·StikDebug)을 앱 전환 화면에서 닫아 주세요.\n2. WireGuard 에서 HanaWorldJIT 를 껐다가 다시 켜 주세요.\n3. 그래도 끊기면 PC 설치기에서 '저장된 페어링 삭제'를 누르고 하나월드를 다시 설치해 주세요.\n\n하고 나서 '다시 시도'를 눌러 주세요.";
+        } else if (reset) {
+            wait = 3 * hanaJITResets; // 3초, 6초
+            text = @"휴대폰이 빠른 실행(JIT) 연결을 끊었어요.\n\n잠시 뒤 다시 연결해요.";
+        } else if ([message containsString:@"Pairing file"] || [message containsString:@"페어링 파일"]) {
+            stop = YES;
+            text = @"빠른 실행(JIT) 연결 파일을 읽지 못했어요.\n\nPC 설치기로 하나월드를 다시 설치해 주세요.";
+        } else if ([message containsString:@"Developer Disk Image"]) {
+            text = @"빠른 실행(JIT)에 필요한 파일을 받지 못했어요.\n\n와이파이나 데이터가 켜져 있는지 봐 주세요. 잠시 뒤 다시 받아요.";
+        } else if ([message rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(0xAC00, 0xD7A4 - 0xAC00)]].location != NSNotFound) {
+            // 도우미가 보낸 한국어 이유. 뒤에 붙은 영어 설명(": ...")은 '자세히'로만
+            text = [NSString stringWithFormat:@"%@\n\n잠시 뒤 다시 시도해요.", [message componentsSeparatedByString:@": "].firstObject];
+        } else {
+            text = @"빠른 실행(JIT)을 켜지 못했어요.\n\n잠시 뒤 다시 시도해요.";
+        }
+        hanaJITAlert.message = text;
+        if (stop) {
+            hanaJITRetryAction.enabled = YES;
+            return;
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (!isJITEnabled(false)) [weakSelf hanaTryJIT:script];
         });
     }];
+}
+
+// 대기 창을 다시 띄운다(버튼을 누르면 UIAlertController 가 저절로 닫히므로)
+- (void)hanaShowJITAlert:(UIAlertController *)alert {
+    if (alert && !alert.presentingViewController && !self.presentedViewController && !isJITEnabled(false))
+        [self presentViewController:alert animated:YES completion:nil];
+}
+
+// '자세히'(영어 원문 보기·복사)와 '다시 시도'(자동 시도를 멈췄을 때만 켜짐)
+- (void)hanaAddJITActions:(UIAlertController *)alert script:(NSString *)script {
+    __weak typeof(self) weakSelf = self;
+    __weak UIAlertController *weakAlert = alert;
+    UIAlertAction *detail = [UIAlertAction actionWithTitle:@"자세히" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIAlertController *d = [UIAlertController alertControllerWithTitle:@"자세히" message:hanaJITDetail preferredStyle:UIAlertControllerStyleAlert];
+            [d addAction:[UIAlertAction actionWithTitle:@"복사" style:UIAlertActionStyleDefault handler:^(UIAlertAction *b) {
+                UIPasteboard.generalPasteboard.string = hanaJITDetail;
+                dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf hanaShowJITAlert:weakAlert]; });
+            }]];
+            [d addAction:[UIAlertAction actionWithTitle:@"돌아가기" style:UIAlertActionStyleCancel handler:^(UIAlertAction *b) {
+                dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf hanaShowJITAlert:weakAlert]; });
+            }]];
+            if (!isJITEnabled(false)) [weakSelf presentViewController:d animated:YES completion:nil];
+        });
+    }];
+    UIAlertAction *retry = [UIAlertAction actionWithTitle:@"다시 시도" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        a.enabled = NO;
+        hanaJITResets = 0;
+        weakAlert.message = @"다시 연결하는 중이에요.";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf hanaShowJITAlert:weakAlert];
+            [weakSelf hanaTryJIT:script];
+        });
+    }];
+    detail.enabled = retry.enabled = NO;
+    [alert addAction:detail];
+    [alert addAction:retry];
+    hanaJITDetailAction = detail;
+    hanaJITRetryAction = retry;
 }
 
 - (void)invokeAfterJITEnabled:(void(^)(void))handler {
@@ -477,6 +552,7 @@ static __weak UIAlertController *hanaJITAlert;
     BOOL hasTrollStoreJIT = getEntitlementValue(@"jb.pmap_cs.custom_trust");
     BOOL isLiveContainer = getenv("LC_HOME_PATH") != NULL;
     NSString *hanaWhy = nil; // 앱 안 JIT 를 못 쓰는 이유(있으면 대기 창에 보임)
+    NSString *hanaScript = nil; // 앱 안 JIT 로 켤 때만 있음
 
     if (isJITEnabled(false)) {
         [ALTServerManager.sharedManager stopDiscovering];
@@ -506,7 +582,7 @@ static __weak UIAlertController *hanaJITAlert;
         // 앱 안 JIT 를 못 쓰는 기기(스크립트 없음)만 StikDebug 로 넘긴다.
         if (scriptBase64.length) {
             hanaWhy = HanaBuiltInJIT.unavailableReason;
-            if (!hanaWhy) [self hanaTryJIT:scriptBase64];
+            if (!hanaWhy) hanaScript = scriptBase64;
         } else {
             [UIApplication.sharedApplication openURL:stikURL options:@{} completionHandler:nil];
         }
@@ -520,6 +596,11 @@ static __weak UIAlertController *hanaJITAlert;
     UIAlertController* alert = hanaJITAlert = [UIAlertController alertControllerWithTitle:localize(@"launcher.wait_jit.title", nil)
         message:hanaWhy ?: (hasTrollStoreJIT ? localize(@"launcher.wait_jit_trollstore.message", nil) : localize(@"launcher.wait_jit.message", nil))
         preferredStyle:UIAlertControllerStyleAlert];
+    if (hanaScript) {
+        hanaJITResets = 0;
+        hanaJITDetail = nil;
+        [self hanaAddJITActions:alert script:hanaScript];
+    }
 /* TODO:
     UIAlertAction *cancel = [UIAlertAction actionWithTitle:localize(@"Cancel", nil) style:UIAlertActionStyleCancel handler:^{
         
@@ -527,6 +608,7 @@ static __weak UIAlertController *hanaJITAlert;
     [alert addAction:cancel];
 */
     [self presentViewController:alert animated:YES completion:nil];
+    if (hanaScript) [self hanaTryJIT:hanaScript]; // 창을 띄운 뒤에 시작해야 첫 실패 안내가 창에 들어간다
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         while (!isJITEnabled(false)) {
@@ -534,7 +616,10 @@ static __weak UIAlertController *hanaJITAlert;
             usleep(1000*200);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            [alert dismissViewControllerAnimated:YES completion:handler];
+            // '자세히' 창이 떠 있거나 대기 창이 잠깐 내려가 있을 수도 있다
+            UIViewController *shown = alert.presentingViewController ? alert : self.presentedViewController;
+            if (shown) [shown dismissViewControllerAnimated:YES completion:handler];
+            else handler();
         });
     });
 }
