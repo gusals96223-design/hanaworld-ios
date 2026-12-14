@@ -287,6 +287,8 @@ async fn deliver(req: &Req, job: Job) -> Result<(), (&'static str, String)> {
     })
     .await;
     if started {
+        // 닫는 신호(FIN)가 폰에 닿은 뒤 끈다. 바로 끄면 폰 쪽 연결이 남아 다음 JIT 가 끊길 수 있다(12-15).
+        tokio::time::sleep(Duration::from_secs(2)).await;
         unsafe { em_proxy::stop_emotional_damage() };
     }
     let port = if started { String::new() } else { format!(" (51830 busy {rc})") };
@@ -397,7 +399,8 @@ async fn rp_check(file: &[u8], ip: std::net::IpAddr, ports: &[u16]) -> String {
     let mut last = String::new();
     let mut turn = 0usize;
     // deliver 와 같이: 새 프록시는 WireGuard 앱의 다음 핸드셰이크를 기다려야 해서 연결 실패는 다시 붙는다.
-    let res = tokio::time::timeout(Duration::from_secs(20), async {
+    // 새 프록시는 WireGuard 키를 다시 맞출 때까지 약 15초 답이 없어 30초(12-15).
+    let res = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             // 한 번에 4초: 막 켠 프록시로 보낸 첫 SYN 이 답 없이 오래 매달려 다시 붙을 틈이 없었다(12-15 'net timeout' 빈칸).
             let p = ports[turn % ports.len()];
@@ -413,6 +416,8 @@ async fn rp_check(file: &[u8], ip: std::net::IpAddr, ports: &[u16]) -> String {
     })
     .await;
     if started {
+        // 닫는 신호(FIN)가 폰에 닿은 뒤 끈다. 바로 끄면 폰 쪽 연결이 남아 다음 JIT 가 끊길 수 있다(12-15).
+        tokio::time::sleep(Duration::from_secs(2)).await;
         unsafe { em_proxy::stop_emotional_damage() };
     }
     let port = if started { String::new() } else { format!(" (51830 busy {rc})") };

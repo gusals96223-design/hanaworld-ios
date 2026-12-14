@@ -33,7 +33,8 @@ private enum Work {
     /// 일이 끝나면 포트를 놓는다. 확장은 끝난 뒤 멈춘 채 남아 있어, 잡고 있으면
     /// 앱 기간 연장(HanaRefresh)의 터널이 답 없는 프록시로 간다(12-13 폰 실측: 연장 device 실패).
     static func stopProxy() {
-        if proxyStarted { stop_emotional_damage(); proxyStarted = false }
+        // 닫는 신호(FIN)가 폰에 닿은 뒤 끈다. 바로 끄면 폰 쪽 연결이 남아 다음 연결이 끊길 수 있다(12-15).
+        if proxyStarted { Thread.sleep(forTimeInterval: 2); stop_emotional_damage(); proxyStarted = false }
     }
 
     static func handle(_ info: [AnyHashable: Any]) -> [String: Any] {
@@ -87,12 +88,12 @@ private enum Work {
     }
 
     static func enable(_ pid: Int32, _ pairing: URL, _ paths: DDIPaths, _ script: String, _ port: UInt16) throws {
-        // 터널은 방금 열었을 수 있어 WireGuard 앱의 다음 핸드셰이크(보통 5초 안)까지 넉넉히 기다린다.
+        // 프록시가 바뀌면 WireGuard 앱은 키를 다시 맞출 때까지(약 15초, 그 뒤 SYN 재전송 19초) 답이 없어 30초 기다린다(12-15 연장 직후 시작 Timed out 재현).
         // (em_proxy 헤더의 test_emotional_damage 는 lib.rs 에 구현이 없어 쓰지 않는다.)
         try StikJIT.enableJIT(targetPID: pid, pairingFile: pairing, ddiPaths: paths,
                               configuration: StikJIT.Configuration(rsdPort: port,
                                                                    automaticallyDiscoverRSDPort: false,
-                                                                   connectionTimeout: 12),
+                                                                   connectionTimeout: 30),
                               script: .customBase64(script), forceScript: true,
                               preparationProgress: { NSLog("[HanaJIT] prepare: %@", String(describing: $0)) },
                               progress: { NSLog("[HanaJIT] %@", $0) })
