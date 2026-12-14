@@ -12,10 +12,22 @@ static NSString *const kProfileName = @"하나월드";
 static NSString *const kServer = @"www.hanaworld.kro.kr:25565";
 static NSString *const kPatch = @"http://www.hanaworld.kro.kr:8163/patch/";
 static NSString *const kPublicKey = @"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEm+CcuZoIfHaz9NCXUKODvMO3/dPxFpPWa8EgX+zP3EC3smJvy7yPCFugfVhOlpVWKEroFqyHRVi2a7E+oXjNWw==";
-// ponytail: 서버 HanaPack LauncherGate 가 client=pc|mobile 만 받고 mobile 최소 판(486256)을 본다. 그래서 아이폰도 mobile + 그보다 큰 번호.
-// 서버가 ios 를 따로 받게 되면 client=ios 와 아이폰 판 번호로 바꿀 것.
-static NSString *const kClientVersion = @"490000";
-static NSString *const kUserAgent = @"HanaWorldMobile/490000 (PC protocol 7.4.0)";
+// 서버 HanaPack LauncherGate 는 client=pc|mobile 만 받고 mobile 최소 판(min-version.mobile)과 이 번호를 비교한다.
+// 안드로이드 versionCode 와 같은 규칙(2026-01-01 00:00 한국 시각부터 지난 분 + 1000)으로 CI 가 hana-version.txt 에 적는다.
+// ponytail: 파일이 없는 직접 빌드는 예전 고정값 490000. 서버가 ios 를 따로 받게 되면 client=ios 로 나눌 것.
+static NSString *clientVersion(void) {
+    static NSString *v;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *p = [NSBundle.mainBundle pathForResource:@"hana-version" ofType:@"txt"];
+        NSInteger n = p ? [[NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil] integerValue] : 0;
+        v = n > 0 ? [NSString stringWithFormat:@"%ld", (long)n] : @"490000";
+    });
+    return v;
+}
+static NSString *userAgent(void) {
+    return [NSString stringWithFormat:@"HanaWorldMobile/%@ (PC protocol 7.4.0)", clientVersion()];
+}
 // 안드로이드 assets/hana/mobile-skip.txt 와 같은 목록: 휴대폰에서 못 쓰는 모드·팩은 받지 않는다.
 static NSArray<NSString *> *skipList(void) {
     return @[@"/mods/iris-", @"/shaderpacks/", @"/mods/craftpresence-", @"/mods/unilib-", @"/mods/koreanpatch-", @"/mods/dynamic-fps-",
@@ -109,7 +121,7 @@ static NSString *inside(NSString *base, NSString *relative) {
 
 static NSMutableURLRequest *request(NSString *url, NSString *ticket) {
     NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url] cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:45];
-    [r setValue:kUserAgent forHTTPHeaderField:@"User-Agent"];
+    [r setValue:userAgent() forHTTPHeaderField:@"User-Agent"];
     if (ticket) [r setValue:ticket forHTTPHeaderField:@"X-Hana-Ticket"];
     return r;
 }
@@ -451,7 +463,7 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
         progress(@"하나월드 접속 인증 중", 0.02f);
         // 받은 표(15분·같은 IP)를 다시 써서 Mojang 에 너무 자주 묻지 않는다(안드로이드 11-20 429 사고). 앱 판이 바뀌면 새로 받는다.
         NSString *ticketPath = [NSString stringWithFormat:@"%s/hana-ticket.json", getenv("AME_HOME")];
-        NSString *ticketKey = [NSString stringWithFormat:@"%@@%@", uuid, kClientVersion];
+        NSString *ticketKey = [NSString stringWithFormat:@"%@@%@", uuid, clientVersion()];
         NSDictionary *saved = readJSON(ticketPath);
         NSString *ticket = [saved[@"key"] isEqual:ticketKey] && [saved[@"expires"] doubleValue] > NSDate.date.timeIntervalSince1970 * 1000 ? saved[@"ticket"] : nil;
         NSData *body = nil; NSHTTPURLResponse *reply = nil;
@@ -474,7 +486,7 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
                 join.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"accessToken": token, @"selectedProfile": uuid, @"serverId": serverId} options:0 error:nil];
                 fetch(join, 64 * 1024, nil);
                 NSString *query = [NSString stringWithFormat:@"auth?name=%@&nonce=%@&client=mobile&ver=%@",
-                    [name stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.alphanumericCharacterSet], n, kClientVersion];
+                    [name stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.alphanumericCharacterSet], n, clientVersion()];
                 NSDictionary *auth = fetchJSON([kPatch stringByAppendingString:query]);
                 ticket = auth[@"ticket"];
                 if (![ticket isKindOfClass:NSString.class]) HANA_FAIL(@"서버 인증 응답 형식이 달라요.");

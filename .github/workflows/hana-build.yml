@@ -65,6 +65,9 @@ jobs:
           sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
           xcodebuild -version
           echo "$GITHUB_RUN_NUMBER" > Natives/resources/hana-build.txt   # 앱이 자기 판 번호로 읽는다
+          # 서버에 보내는 판 번호 = 안드로이드 versionCode 규칙(2026-01-01 00:00 KST 부터 분 + 1000). 1767193200 = 그 시각의 epoch 초
+          echo $(( ($(date +%s) - 1767193200) / 60 + 1000 )) > Natives/resources/hana-version.txt
+          echo "hana-version $(cat Natives/resources/hana-version.txt)"
           make -j$(sysctl -n hw.ncpu) package PLATFORM=2 SLIMMED=1 BOOTJDK="$JAVA_HOME/bin"
           ls -la artifacts
 
