@@ -224,6 +224,55 @@ NSString *HanaGameDirectory(void) {
         [PLProfiles resolveKeyForCurrentProfile:@"gameDir"]].stringByStandardizingPath;
 }
 
+static NSString *const kPacks = @"[\"vanilla\",\"fabric\",\"cobblemon:gyaradosjump\",\"cobblemon:regionbiasforms\",\"hana:assets\",\"cobbreeding:pasturefix\",\"hana:bgm\",\"punchy:punchy\"]";
+static const int kDeviceRes = 65;   // 안드로이드 FOLD6 등급 해상도
+
+// 화면 판·월드 판 나누기(안드로이드 HanaInstaller 52~60행): 코어가 지난 실행에 hana-worldscale.txt 를 남겼으면 화면(하나 UI·글씨)은 100% 로 선명하게,
+// 월드만 65% 로 그린다. 첫 실행은 화면 전체 65%. dppx 를 실제 화면 판 기준으로 줘야 하나 UI 가 1.5배 커지지 않는다(12-14 사용자 "ui 존나큼"). 실행마다.
+static void applyScreen(NSString *game) {
+    BOOL split = fileSize([game stringByAppendingPathComponent:@"hana-worldscale.txt"]) >= 0 && kDeviceRes < 100;
+    int screen = split ? 100 : kDeviceRes;
+    setPrefObject(@"video.resolution", @(screen));
+    [NSUserDefaults.standardUserDefaults setFloat:split ? kDeviceRes / 100.f : 1.f forKey:@"hana.worldScale"];   // MinecraftOptionUtils.updateMCGuiScale 이 읽음
+    NSString *dpPx = [NSString stringWithFormat:@"%.4f", UIScreen.mainScreen.scale * screen / 100.0];
+    NSString *args = getPrefObject(@"java.java_args") ?: @"";
+    args = [args stringByReplacingOccurrencesOfString:@"-Dhanaworld\\.(mobile|dpPx)\\S*" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, args.length)];
+    NSMutableArray *parts = [[[args componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet]
+        filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]] mutableCopy];
+    [parts addObject:[NSString stringWithFormat:@"-Dhanaworld.mobile=true -Dhanaworld.mobile.device=FOLD6 -Dhanaworld.mobile.dppx=%@ -Dhanaworld.dpPx=%@", dpPx, dpPx]];
+    if (split) [parts addObject:[NSString stringWithFormat:@"-Dhanaworld.mobile.worldScale=%.2f", kDeviceRes / 100.0]];
+    setPrefObject(@"java.java_args", [parts componentsJoinedByString:@" "]);
+}
+
+// stendhal 채팅 기호 줄 끄기(안드로이드 HanaHudDefaults.stendhalSymbolsOff): 폰엔 yosbr 이 없어 기호 줄이 입력칸·보내기 단추를 덮는다. 한 번만.
+static void stendhalSymbolsOff(NSString *game) {
+    NSString *path = [game stringByAppendingPathComponent:@"config/stendhal/stendhal.properties"];
+    NSString *saved = readText(path) ?: @"";
+    if ([saved stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length == 0) {
+        writeText(path, @"### Stendhal Configuration File ###\nchatutils.symbols.toggle=false\nchatutils.symbols.position=left\nchatutils.symbols.amount=20\n");
+        return;
+    }
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^chatutils\\.symbols\\.toggle[ \\t]*=.*$" options:NSRegularExpressionAnchorsMatchLines error:nil];
+    NSString *out = [re stringByReplacingMatchesInString:saved options:0 range:NSMakeRange(0, saved.length) withTemplate:@"chatutils.symbols.toggle=false"];
+    if (![out containsString:@"chatutils.symbols.toggle=false"])
+        out = [out stringByAppendingFormat:@"%@chatutils.symbols.toggle=false\n", [out hasSuffix:@"\n"] ? @"" : @"\n"];
+    writeText(path, out);
+}
+
+// 지난 게임이 자원 읽기 오류(메모리 부족 등)로 리소스팩을 전부 뺐으면 다시 켠다(안드로이드 HanaHudDefaults.packsWiped). BGM 팩이 영영 꺼지던 문제.
+static void restoreWipedPacks(NSString *game) {
+    NSData *log = [NSData dataWithContentsOfFile:[game stringByAppendingPathComponent:@"logs/latest.log"]];
+    NSData *mark = [@"Caught error loading resourcepacks, removing all selected resourcepacks" dataUsingEncoding:NSUTF8StringEncoding];
+    if (!log || [log rangeOfData:mark options:0 range:NSMakeRange(0, log.length)].location == NSNotFound) return;
+    NSString *path = [game stringByAppendingPathComponent:@"options.txt"];
+    NSString *text = readText(path);
+    if (!text) return;
+    NSString *line = [@"resourcePacks:" stringByAppendingString:kPacks];
+    NSString *out = [text stringByReplacingOccurrencesOfString:@"(?m)^resourcePacks:.*$" withString:[NSRegularExpression escapedTemplateForString:line]
+        options:NSRegularExpressionSearch range:NSMakeRange(0, text.length)];
+    writeText(path, out);
+}
+
 // options.txt: 안드로이드 '높음' 등급 값(tools/tune_files.py 와 같은 규칙). 처음 한 번만 — 그 뒤 유저가 바꾼 값은 그대로 둔다.
 static void applyOptions(NSString *game) {
     NSString *path = [game stringByAppendingPathComponent:@"options.txt"];
@@ -241,7 +290,7 @@ static void applyOptions(NSString *game) {
         @"lang", @"ko_kr", @"entityDistanceScaling", @"0.5", @"biomeBlendRadius", @"0", @"guiScale", @"0",
         @"key_key.cobblemon.upshiftparty", @"key.keyboard.up", @"key_key.cobblemon.downshiftparty", @"key.keyboard.down",
         @"key_key.cobblemon.throwpartypokemon", @"key.keyboard.r", @"key_key.chat", @"key.keyboard.enter",
-        @"resourcePacks", @"[\"vanilla\",\"fabric\",\"cobblemon:gyaradosjump\",\"cobblemon:regionbiasforms\",\"hana:assets\",\"cobbreeding:pasturefix\",\"hana:bgm\",\"punchy:punchy\"]",
+        @"resourcePacks", kPacks,
         @"incompatibleResourcePacks", @"[]", @"overrideWidth", @"0", @"overrideHeight", @"0", @"lastServer", kServer].mutableCopy;
     NSArray *touch = @[@"move1", @"move2", @"move3", @"move4", @"attack", @"block", @"dodge", @"lock"];
     for (NSUInteger i = 0; i < touch.count; i++)
@@ -286,9 +335,7 @@ static void applyOptions(NSString *game) {
             filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]] componentsJoinedByString:@" "];
         setPrefObject(@"java.java_args", args);
     }
-    if (![args containsString:@"-Dhanaworld.mobile=true"])
-        setPrefObject(@"java.java_args", [[args stringByAppendingString:@" -Dhanaworld.mobile=true -Dhanaworld.mobile.device=FOLD6 -Dhanaworld.mobile.dppx=3.0000 -Dhanaworld.dpPx=3.0000"]
-            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
+    // -Dhanaworld.mobile… 는 applyScreen 이 실행마다 맞춘다
     NSString *env = getPrefObject(@"java.env_variables") ?: @"";
     if (![env containsString:@"HANA_REFRESH_HZ="])
         setPrefObject(@"java.env_variables", [[env stringByAppendingString:@" HANA_REFRESH_HZ=60"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
@@ -526,12 +573,17 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
             applyOptions(game);
             setup[@"options"] = @1;
         }
-        // 발열: 안드로이드 Fold6 등급과 같은 화면 배율 65%, 화면 갱신 60Hz(게임 maxFps 60 과 맞춤). 처음 한 번만 — 그 뒤 설정에서 바꾼 값은 그대로.
+        // 발열: 화면 갱신 60Hz(게임 maxFps 60 과 맞춤). 처음 한 번만. 화면 배율은 applyScreen 이 실행마다.
         if ([setup[@"video"] intValue] < 1) {
-            setPrefObject(@"video.resolution", @(65));
             setPrefObject(@"video.max_framerate", @NO);
             setup[@"video"] = @1;
         }
+        if ([setup[@"stendhal"] intValue] < 1) {   // 그 뒤 유저가 켜면 둔다
+            stendhalSymbolsOff(game);
+            setup[@"stendhal"] = @1;
+        }
+        applyScreen(game);
+        restoreWipedPacks(game);
         writeText(setupPath, jsonText(setup));
         seedServers(game);
         // ponytail: 실행표(config/hana-launch/<uuid>.ticket)는 서버 hana-launch 가 mode=off 라 아직 안 만든다. 켜게 되면 키를 앱 안에 두지 말고 8163 에서 받는 방식으로.

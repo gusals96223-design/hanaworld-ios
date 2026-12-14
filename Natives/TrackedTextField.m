@@ -5,31 +5,27 @@
 
 extern bool isUseStackQueueCall;
 
-// There are private functions that we are unable to find public replacements
-// (Both are found by placing breakpoints)
-@interface UITextField(private)
-- (NSRange)insertFilteredText:(NSString *)text;
-- (id) replaceRangeWithTextWithoutClosingTyping:(UITextRange *)range replacementText:(NSString *)text;
-@end
-
+// 하나(12-14, 안드로이드 HanaTyping.mirror 와 같은 방식): 키보드가 칸을 바꿀 때마다 게임 채팅 칸을 이 칸 글(앞 빈칸 뺌)과 똑같이 맞춘다.
+// 키보드 신호(표시 글·자동 완성·삽입)대로 옮기면 한글 키보드가 낱자만 남겼다(사용자 사진 "ㅇㅇㅇㅇㄴㄴㄴ"). 게임 칸 커서는 늘 끝이라
+// 칸 안 커서 옮기기(스페이스 꾹 누르기)는 게임에 화살표로 보내지 않는다 — 가운데를 고쳐도 끝에서 지우고 다시 쳐서 맞춘다.
 @interface TrackedTextField()
-@property(nonatomic) int lastTextPos;
-@property(nonatomic) CGFloat lastPointX;
+@property(nonatomic) NSMutableString *sent;   // 지금까지 게임 칸에 옮긴 글
 @end
 
 @implementation TrackedTextField
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    self.sent = [NSMutableString string];
+    [self addTarget:self action:@selector(hanaMirror) forControlEvents:UIControlEventEditingChanged];
+    return self;
+}
 
 - (void)sendMultiBackspaces:(int)times {
     for (int i = 0; i < times; i++) {
         self.sendKey(GLFW_KEY_BACKSPACE, 0, 1, 0);
         self.sendKey(GLFW_KEY_BACKSPACE, 0, 0, 0);
     }
-}
-
-// workaround pasted text not being caught
-- (void)paste:(id)sender {
-    [super paste:sender];
-    [self sendText:UIPasteboard.generalPasteboard.string];
 }
 
 - (void)sendText:(NSString *)text {
@@ -44,114 +40,74 @@ extern bool isUseStackQueueCall;
     }
 }
 
-- (void)beginFloatingCursorAtPoint:(CGPoint)point {
-    [super beginFloatingCursorAtPoint:point];
-    self.lastPointX = point.x;
+// 여러 길에서 불려도 결과가 같다(이미 맞으면 아무것도 안 보냄)
+- (void)hanaMirror {
+    NSString *field = self.text ?: @"";
+    NSUInteger lead = 0;
+    while (lead < field.length && [field characterAtIndex:lead] == ' ') lead++;
+    NSString *want = [field substringFromIndex:lead];
+    NSUInteger p = 0, n = MIN(self.sent.length, want.length);
+    while (p < n && [self.sent characterAtIndex:p] == [want characterAtIndex:p]) p++;
+    if (p > 0 && CFStringIsSurrogateHighCharacter([want characterAtIndex:p - 1])) p--;
+    int erase = 0;   // 코드 포인트 수(게임 지우기는 이모지 한 개를 한 번에 지움)
+    for (NSUInteger i = p; i < self.sent.length; i++)
+        if (!CFStringIsSurrogateLowCharacter([self.sent characterAtIndex:i])) erase++;
+    if (erase == 0 && p == want.length) return;
+    [self sendMultiBackspaces:erase];
+    [self sendText:[want substringFromIndex:p]];
+    [self.sent setString:want];
 }
 
-// Handle cursor movement in the empty space
-- (void)updateFloatingCursorAtPoint:(CGPoint)point {
-    [super updateFloatingCursorAtPoint:point];
-
-    if (self.lastPointX == 0 || (self.lastTextPos > 0 && self.lastTextPos < self.text.length)) {
-        // This is handled in -[TrackedTextField closestPositionToPoint:]
-        return;
-    }
-
-    CGFloat diff = point.x - self.lastPointX;
-    if (ABS(diff) < 8) {
-        return;
-    }
-    self.lastPointX = point.x;
-
-    int key = (diff > 0) ? GLFW_KEY_DPAD_RIGHT : GLFW_KEY_DPAD_LEFT;
-    self.sendKey(key, 0, 1, 0);
-    self.sendKey(key, 0, 0, 0);
-}
-
-- (void)endFloatingCursor {
-    [super endFloatingCursor];
-    self.lastPointX = 0;
-}
-
-- (UITextPosition *)closestPositionToPoint:(CGPoint)point {
-    // Handle cursor movement between characters
-    UITextPosition *position = [super closestPositionToPoint:point];
-    int start = [self offsetFromPosition:self.beginningOfDocument toPosition:position];
-    if (start - self.lastTextPos != 0) {
-        int key = (start - self.lastTextPos > 0) ? GLFW_KEY_DPAD_RIGHT : GLFW_KEY_DPAD_LEFT;
-        self.sendKey(key, 0, 1, 0);
-        self.sendKey(key, 0, 0, 0);
-    }
-    self.lastTextPos = start;
-    return position;
+- (void)paste:(id)sender {
+    [super paste:sender];
+    [self hanaMirror];
 }
 
 - (void)deleteBackward {
     if (self.text.length > 1) {
         // Keep the first character (a space)
         [super deleteBackward];
+        [self hanaMirror];
     } else {
+        // 칸이 비어도 게임 칸에 원래 있던 글은 지운다
         self.text = @" ";
+        [self sendMultiBackspaces:1];
     }
-    self.lastTextPos = [super offsetFromPosition:self.beginningOfDocument toPosition:self.selectedTextRange.start];
-
-    [self sendMultiBackspaces:1];
 }
 
 - (BOOL)hasText {
-    self.lastTextPos = MAX(self.lastTextPos, 1);
     return YES;
 }
 
-// Old name: insertText
-- (NSRange)insertFilteredText:(NSString *)text {
-    int cursorPos = [super offsetFromPosition:self.beginningOfDocument toPosition:self.selectedTextRange.start];
-
-    int off = self.lastTextPos - cursorPos;
-    if (off > 0) {
-        // Handle text markup by first deleting N amount of characters equal to the replaced text
-        [self sendMultiBackspaces:off];
-    }
-    // What else is done by past-autocomplete (insert a space after autocompletion)
-    // See -[TrackedTextField replaceRangeWithTextWithoutClosingTyping:replacementText:]
-
-    self.lastTextPos = cursorPos + text.length;
-
-    [self sendText:text];
-
-    NSRange range = [super insertFilteredText:text];
-    return range;
-}
-
-- (id)replaceRangeWithTextWithoutClosingTyping:(UITextRange *)range replacementText:(NSString *)text
-{
-    int oldLength = [super offsetFromPosition:range.start toPosition:range.end];
-
-    // Delete the range of needs for autocompletion
-    [self sendMultiBackspaces:oldLength];
-
-    // Insert the autocompleted text
-    [self sendText:text];
-    self.lastTextPos += text.length - oldLength;
-
-    return [super replaceRangeWithTextWithoutClosingTyping:range replacementText:text];
+- (void)insertText:(NSString *)text {
+    [super insertText:text];
+    [self hanaMirror];
 }
 
 - (void)setAttributedMarkedText:(NSAttributedString *)markedText selectedRange:(NSRange)selectedRange {
-    // Delete the marked range
-    NSInteger markedLength = [self offsetFromPosition:self.markedTextRange.start toPosition:self.markedTextRange.end];
-    [self sendMultiBackspaces:markedLength];
-
     [super setAttributedMarkedText:markedText selectedRange:selectedRange];
+    [self hanaMirror];
+}
 
-    // Insert the new text
-    [self sendText:markedText.string];
+- (void)setMarkedText:(NSString *)markedText selectedRange:(NSRange)selectedRange {
+    [super setMarkedText:markedText selectedRange:selectedRange];
+    [self hanaMirror];
+}
+
+- (void)replaceRange:(UITextRange *)range withText:(NSString *)text {
+    [super replaceRange:range withText:text];
+    [self hanaMirror];
+}
+
+- (void)unmarkText {
+    [super unmarkText];
+    [self hanaMirror];
 }
 
 - (void)setText:(NSString *)text {
     [super setText:text];
-    self.lastTextPos = text.length;
+    // 앱이 칸을 비울 때(키보드 열기·보내기 뒤 " ")만 처음부터. 게임 칸 글은 그대로라 이어서 친다.
+    if (text.length <= 1) [self.sent setString:@""];
 }
 
 @end

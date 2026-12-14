@@ -116,6 +116,16 @@
     [self load];
     guiScale = [self getValueForKey:@"guiScale"].intValue;
     //guiScale = (str == null ? 0 :Integer.parseInt(str));
+    // 하나: 월드만 작게 그릴 때(HanaPrepare applyScreen) 코어 WorldScale.autoGuiScale 과 같은 값(안드로이드 MCOptionUtils.getMcScale). 터치 구역이 이 값을 따른다.
+    float worldScale = [NSUserDefaults.standardUserDefaults floatForKey:@"hana.worldScale"];
+    if (guiScale == 0 && worldScale > 0 && worldScale < 0.99f) {
+        int w = MAX(1, (int)lroundf(windowWidth * worldScale)), h = MAX(1, (int)lroundf(windowHeight * worldScale)), i = 1;
+        while (i < w && i < h && w / (i + 1) >= 320 && h / (i + 1) >= 240) i++;
+        int out = MAX(1, (int)lroundf(i / worldScale));
+        while (out > 1 && (windowWidth / out < 320 || windowHeight / out < 240)) out--;
+        guiScale = out;
+        return;
+    }
 
     int scale = MAX(MIN(windowWidth / 320, windowHeight / 240), 1);
     if(scale < guiScale || guiScale == 0){
