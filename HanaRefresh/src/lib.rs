@@ -340,3 +340,66 @@ async fn install_rsd(file: &[u8], addr: std::net::SocketAddr, job: &Job) -> Resu
     }
     Ok(())
 }
+
+/// 앱 안 JIT 이 휴대폰에 끊길 때 원격 짝만 확인한다. StikJIT(idevice connect)는 짝이 거절되면 PIN 없이
+/// 새 짝 맺기로 넘어가고 휴대폰이 연결을 끊어(12-15) 무엇 때문인지 안 보인다. 여기선 verify 만 하고 끝낸다.
+/// 돌려주는 글: "ok" | "reject <원문>"(짝 거절: 설치기에서 짝을 새로) | "net <원문>"(연결 문제) | "file <원문>".
+/// hana_refresh_free 로 푼다. 오래 걸릴 수 있어 메인 스레드가 아닌 곳에서 부른다.
+#[no_mangle]
+pub unsafe extern "C" fn hana_rp_check(pairing_file: *const c_char, device_ip: *const c_char) -> *mut c_char {
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> String {
+        let (Ok(path), Ok(ip)) = (CStr::from_ptr(pairing_file).to_str(), CStr::from_ptr(device_ip).to_str()) else {
+            return "file bad input".into();
+        };
+        let Ok(ip) = ip.parse::<std::net::IpAddr>() else { return "file bad ip".into() };
+        let file = match std::fs::read(path) {
+            Ok(f) => f,
+            Err(e) => return format!("file {e}"),
+        };
+        if let Err(e) = RpPairingFile::from_bytes(&file) {
+            return format!("file rp pairing: {e}");
+        }
+        match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+            Ok(rt) => rt.block_on(rp_check(&file, std::net::SocketAddr::new(ip, 49152))),
+            Err(e) => format!("net runtime {e}"),
+        }
+    }));
+    CString::new(out.unwrap_or_else(|_| "net panic".into())).unwrap_or_default().into_raw()
+}
+
+async fn rp_check(file: &[u8], addr: std::net::SocketAddr) -> String {
+    let rc = unsafe { em_proxy::start_emotional_damage(c"127.0.0.1:51830".as_ptr()) };
+    let started = rc == 0;
+    let mut last = String::new();
+    // deliver 와 같이: 새 프록시는 WireGuard 앱의 다음 핸드셰이크를 기다려야 해서 연결 실패는 다시 붙는다.
+    let res = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            match verify_only(file, addr).await {
+                Ok(()) => break "ok".to_string(),
+                Err(Fail::Pairing(m)) => break format!("reject {m}"),
+                Err(e) => last = format!("{e:?}"),
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    })
+    .await;
+    if started {
+        unsafe { em_proxy::stop_emotional_damage() };
+    }
+    let port = if started { String::new() } else { format!(" (51830 busy {rc})") };
+    res.unwrap_or_else(|_| format!("net timeout {last}{port}"))
+}
+
+/// install_rsd 의 앞부분. 휴대폰이 확인 요청에 오류로 답한 것(PairVerifyFailed)만 짝 거절로 본다.
+/// 끊김·시간 초과는 연결 문제(다른 JIT 앱, 프록시 막 켬)라 다시 해 볼 만하다.
+async fn verify_only(file: &[u8], addr: std::net::SocketAddr) -> Result<(), Fail> {
+    let mut rp = RpPairingFile::from_bytes(file)?;
+    let stream = tokio::net::TcpStream::connect(addr).await?;
+    let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), "HanaRefresh");
+    client.attempt_pair_verify().await?;
+    client.validate_pairing(&mut rp).await.map_err(|e| {
+        let m = format!("{e:?}");
+        if m.contains("PairVerifyFailed") { Fail::Pairing(m) } else { Fail::Device(e) }
+    })?;
+    Ok(())
+}

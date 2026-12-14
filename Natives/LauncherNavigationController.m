@@ -469,11 +469,29 @@ static NSInteger hanaJITResets; // 휴대폰이 연결을 끊은 횟수(연달�
         hanaJITDetail = message;
         hanaJITDetailAction.enabled = message.length > 0;
         // RSD 터널을 맺다가 휴대폰이 끊음(ECONNRESET, 12-15 실기기). 유력한 원인: 짝 확인이 거절되면 idevice 가 PIN 없이
-        // 새 짝 맺기로 넘어가고 휴대폰이 끊는다(실기기 로그로 확정 못 함). 그러면 같은 짝 정보로는 계속 끊기니
-        // 3번 이어지면 자동 시도를 멈추고 할 일을 보인다.
+        // 새 짝 맺기로 넘어가고 휴대폰이 끊는다. 그래서 처음 끊기면 짝만 따로 확인해(HanaRefresh checkPairing) 거절이면
+        // 바로 멈추고 짝을 새로 받게 한다. 거절이 아닌데 3번 이어지면 자동 시도를 멈추고 할 일을 보인다.
         BOOL reset = [message containsString:@"ConnectionReset"] || [message containsString:@"Connection reset"]
             || [message containsString:@"Broken pipe"];
         hanaJITResets = reset ? hanaJITResets + 1 : 0;
+        if (reset && hanaJITResets == 1) {
+            hanaJITAlert.message = @"연결 정보를 확인하고 있어요.";
+            [HanaRefresh checkPairing:^(NSString *res) {
+                if (isJITEnabled(false)) return;
+                if (res) hanaJITDetail = [NSString stringWithFormat:@"%@\n\n짝 확인: %@", message, res];
+                if ([res hasPrefix:@"reject"]) {
+                    hanaJITAlert.message = @"이 휴대폰과 맺은 빠른 실행(JIT) 연결 정보가 더는 맞지 않아요.\n\nPC 설치기에서 아래처럼 해 주세요.\n1. 설정에서 '저장된 페어링 삭제'를 누르기\n2. 휴대폰을 다시 고르기\n3. 하나월드 다시 설치하기\n\n다 하고 나서 하나월드를 다시 켜 주세요.";
+                    hanaJITRetryAction.enabled = YES;
+                    return;
+                }
+                BOOL fine = [res isEqualToString:@"ok"]; // 짝은 맞음: 잠깐 끊긴 것이니 바로 다시
+                hanaJITAlert.message = fine ? @"다시 연결하는 중이에요." : @"휴대폰이 빠른 실행(JIT) 연결을 끊었어요.\n\n잠시 뒤 다시 연결해요.";
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((fine ? 1 : 3) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    if (!isJITEnabled(false)) [weakSelf hanaTryJIT:script];
+                });
+            }];
+            return;
+        }
         NSTimeInterval wait = 3;
         BOOL stop = NO;
         NSString *text;
@@ -482,9 +500,9 @@ static NSInteger hanaJITResets; // 휴대폰이 연결을 끊은 횟수(연달�
             text = @"빠른 실행(JIT) 연결이 막혔어요.\n\n앱 전환 화면에서 SideStore·StikDebug 같은 다른 JIT 앱을 위로 밀어 닫아 주세요. WireGuard 의 HanaWorldJIT 는 켜 두세요.\n\n닫으면 저절로 다시 연결해요.";
         } else if (reset && hanaJITResets >= 3) {
             stop = YES;
-            text = @"빠른 실행(JIT) 연결이 자꾸 끊겨요.\n\n1. 다른 JIT 앱(SideStore·StikDebug)을 앱 전환 화면에서 닫아 주세요.\n2. WireGuard 에서 HanaWorldJIT 를 껐다가 다시 켜 주세요.\n3. 그래도 끊기면 PC 설치기에서 '저장된 페어링 삭제'를 누르고 하나월드를 다시 설치해 주세요.\n\n하고 나서 '다시 시도'를 눌러 주세요.";
+            text = @"빠른 실행(JIT) 연결이 자꾸 끊겨요.\n\n1. 다른 JIT 앱(SideStore·StikDebug)을 앱 전환 화면에서 닫아 주세요.\n2. WireGuard 에서 HanaWorldJIT 를 껐다가 다시 켜 주세요.\n3. 그래도 끊기면 PC 설치기 설정에서 '저장된 페어링 삭제'를 누르고, 휴대폰을 다시 고른 뒤 하나월드를 다시 설치해 주세요.\n\n하고 나서 '다시 시도'를 눌러 주세요.";
         } else if (reset) {
-            wait = 3 * hanaJITResets; // 3초, 6초
+            wait = 3 * hanaJITResets; // 두 번째는 6초 (첫 번째는 위 짝 확인 뒤)
             text = @"휴대폰이 빠른 실행(JIT) 연결을 끊었어요.\n\n잠시 뒤 다시 연결해요.";
         } else if ([message containsString:@"Pairing file"] || [message containsString:@"페어링 파일"]) {
             stop = YES;

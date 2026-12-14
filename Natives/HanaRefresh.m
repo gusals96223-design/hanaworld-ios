@@ -7,6 +7,7 @@
 #if HANA_REFRESH
 char *hana_refresh(const char *req, char *(*cb)(void *ctx, const char *params), void *ctx);
 void hana_refresh_free(char *s);
+char *hana_rp_check(const char *pairing_file, const char *device_ip);
 #endif
 
 static NSString *const kService = @"kr.hanaworld.refresh";
@@ -217,6 +218,20 @@ static char *askCode(void *ctx, const char *paramsJSON) {
 }
 
 // build 0 = 기간만 연장, 그 밖 = 그 판을 받아 다시 설치(새 프로필이 들어가 기간도 연장된다).
++ (void)checkPairing:(void (^)(NSString *))done {
+#if HANA_REFRESH
+    NSString *path = HanaBuiltInJIT.pairingFilePath;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char *out = hana_rp_check(path.UTF8String, "10.7.0.1");
+        NSString *res = out ? @(out) : nil;
+        hana_refresh_free(out);
+        dispatch_async(dispatch_get_main_queue(), ^{ done(res); });
+    });
+#else
+    done(nil);
+#endif
+}
+
 + (void)start:(NSInteger)build {
 #if !HANA_REFRESH
     [self alert:@"앱 기간 연장" message:@"이 판에는 연장 기능이 없어요."];
@@ -295,6 +310,9 @@ static char *askCode(void *ctx, const char *paramsJSON) {
     } else if ([step isEqualToString:@"apple"] && [err containsString:@"not found"]) {
         [self alert:@"연장할 수 없어요" message:[@"이 앱을 설치한 애플 계정과 다른 계정이에요.\n설치할 때 쓴 계정으로 다시 넣거나, PC 설치기로 한 번 다시 설치해 주세요." stringByAppendingString:detail]];
         [self forgetAccount];
+    } else if ([step isEqualToString:@"device"] && [err containsString:@"PairVerifyFailed"]) {
+        // 휴대폰이 원격 짝을 거절(앱 안 JIT 의 끊김과 같은 원인). WireGuard 를 다시 켜도 안 풀린다.
+        [self alert:@"연결 정보가 맞지 않아요" message:[@"PC 설치기 설정에서 '저장된 페어링 삭제'를 누르고, 휴대폰을 다시 고른 뒤 하나월드를 다시 설치해 주세요." stringByAppendingString:detail]];
     } else if ([step isEqualToString:@"device"]) {
         [self alert:@"연장하지 못했어요" message:[@"WireGuard 앱에서 HanaWorldJIT 연결이 켜져 있는지 보고 다시 눌러 주세요." stringByAppendingString:detail]];
     } else {

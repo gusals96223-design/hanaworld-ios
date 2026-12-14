@@ -9,4 +9,6 @@
 + (void)checkAtLaunch;
 // 메뉴 '앱 기간 연장' 버튼.
 + (void)runManually;
+// 앱 안 JIT 이 휴대폰에 끊길 때: 원격 짝만 확인(새 짝 맺기 안 함). 메인 스레드로 "ok" / "reject …" / "net …" / "file …", 연장 기능이 없는 판은 nil.
++ (void)checkPairing:(void (^)(NSString *result))done;
 @end
