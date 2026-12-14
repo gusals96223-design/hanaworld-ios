@@ -372,12 +372,14 @@ async fn rp_check(file: &[u8], addr: std::net::SocketAddr) -> String {
     let started = rc == 0;
     let mut last = String::new();
     // deliver 와 같이: 새 프록시는 WireGuard 앱의 다음 핸드셰이크를 기다려야 해서 연결 실패는 다시 붙는다.
-    let res = tokio::time::timeout(Duration::from_secs(15), async {
+    let res = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            match verify_only(file, addr).await {
-                Ok(()) => break "ok".to_string(),
-                Err(Fail::Pairing(m)) => break format!("reject {m}"),
-                Err(e) => last = format!("{e:?}"),
+            // 한 번에 4초: 막 켠 프록시로 보낸 첫 SYN 이 답 없이 오래 매달려 다시 붙을 틈이 없었다(12-15 'net timeout' 빈칸).
+            match tokio::time::timeout(Duration::from_secs(4), verify_only(file, addr)).await {
+                Ok(Ok(())) => break "ok".to_string(),
+                Ok(Err(Fail::Pairing(m))) => break format!("reject {m}"),
+                Ok(Err(e)) => last = format!("{e:?}"),
+                Err(_) => last = "attempt 4s".to_string(),
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }

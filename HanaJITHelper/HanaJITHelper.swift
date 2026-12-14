@@ -74,8 +74,11 @@ private enum Work {
     static func enable(_ pid: Int32, _ pairing: URL, _ paths: DDIPaths, _ script: String) throws {
         // 터널은 방금 열었을 수 있어 WireGuard 앱의 다음 핸드셰이크(보통 5초 안)까지 넉넉히 기다린다.
         // (em_proxy 헤더의 test_emotional_damage 는 lib.rs 에 구현이 없어 쓰지 않는다.)
+        // 포트는 49152 고정(새 판 받기 HanaRefresh 와 같게). StikJIT 기본은 Bonjour 로 포트를 찾는데, 같은 Wi-Fi 의
+        // 맥·아이패드 광고를 집으면 이 폰의 엉뚱한 포트로 붙어 짝 주고받다 끊긴다(12-15 ConnectionReset, 새 판 받기는 됨).
         try StikJIT.enableJIT(targetPID: pid, pairingFile: pairing, ddiPaths: paths,
-                              configuration: StikJIT.Configuration(connectionTimeout: 12),
+                              configuration: StikJIT.Configuration(automaticallyDiscoverRSDPort: false,
+                                                                   connectionTimeout: 12),
                               script: .customBase64(script), forceScript: true,
                               preparationProgress: { NSLog("[HanaJIT] prepare: %@", String(describing: $0)) },
                               progress: { NSLog("[HanaJIT] %@", $0) })
