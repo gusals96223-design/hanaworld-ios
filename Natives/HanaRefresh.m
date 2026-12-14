@@ -201,7 +201,13 @@ static char *askCode(void *ctx, const char *paramsJSON) {
 + (void)checkAtLaunch {
     // 처음 켤 때 한 번 애플 계정을 받아 두면, 그 뒤엔 남은 날이 3일 아래로 줄 때마다 켤 때 알아서 연장한다.
     if (!self.savedAccount) {
-        if ([NSUserDefaults.standardUserDefaults boolForKey:kAskedKey]) return;
+        // 계정을 안 넣었어도 새 판은 켤 때마다 묻는다(받기를 누르면 그때 계정을 묻는다). 기간 연장만은 처음 한 번만 묻는다.
+        if ([NSUserDefaults.standardUserDefaults boolForKey:kAskedKey]) {
+            [self latestBuild:^(NSInteger latest) {
+                if (self.myBuild > 0 && latest > self.myBuild) [self checkUpdateManual:NO];
+            }];
+            return;
+        }
         [NSUserDefaults.standardUserDefaults setBool:YES forKey:kAskedKey];
         [self askAccountThen:^{ [self run]; }];
         return;
