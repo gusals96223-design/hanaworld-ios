@@ -7,7 +7,7 @@
 #if HANA_REFRESH
 char *hana_refresh(const char *req, char *(*cb)(void *ctx, const char *params), void *ctx);
 void hana_refresh_free(char *s);
-char *hana_rp_check(const char *pairing_file, const char *device_ip);
+char *hana_rp_check(const char *pairing_file, const char *device_ip, const char *ports);
 #endif
 
 static NSString *const kService = @"kr.hanaworld.refresh";
@@ -228,7 +228,8 @@ static char *askCode(void *ctx, const char *paramsJSON) {
 #if HANA_REFRESH
     NSString *path = HanaBuiltInJIT.pairingFilePath;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        char *out = hana_rp_check(path.UTF8String, "10.7.0.1");
+        NSString *ports = [HanaBuiltInJIT.remotePairingPorts componentsJoinedByString:@","];
+        char *out = hana_rp_check(path.UTF8String, "10.7.0.1", ports.UTF8String);
         NSString *res = out ? @(out) : nil;
         hana_refresh_free(out);
         dispatch_async(dispatch_get_main_queue(), ^{ done(res); });
@@ -272,9 +273,10 @@ static char *askCode(void *ctx, const char *paramsJSON) {
         // PC 설치기가 넣어 준 인증서 키. 있으면 설치기 인증서를 다시 써서 무료 계정 인증서 한도(2개)에 안 걸린다.
         req[@"cert_key"] = [docs stringByAppendingPathComponent:@"HanaRefresh-cert.key"];
     }
-    NSString *reqJSON = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:req options:0 error:nil] encoding:NSUTF8StringEncoding];
-
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        // iOS 27 은 원격 짝 포트를 켤 때마다 바꾼다. 49152 고정이면 새 판 받기도 그 폰에서 끊긴다.
+        req[@"rsd_ports"] = HanaBuiltInJIT.remotePairingPorts;
+        NSString *reqJSON = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:req options:0 error:nil] encoding:NSUTF8StringEncoding];
         char *out = hana_refresh(reqJSON.UTF8String, askCode, NULL);
         NSDictionary *res = out ? [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:out length:strlen(out)] options:0 error:nil] : nil;
         hana_refresh_free(out);

@@ -7,6 +7,7 @@
 #import <dlfcn.h>
 #import <ifaddrs.h>
 #import <arpa/inet.h>
+#import <Network/Network.h>
 
 @interface NSObject (HanaNSExtensionShim)
 + (id)extensionWithIdentifier:(NSString *)identifier error:(NSError **)error;
@@ -37,6 +38,56 @@ static NSMutableArray *runningExtensions; // 요청이 끝날 때까지 NSExtens
     if (![NSFileManager.defaultManager fileExistsAtPath:self.pairingFilePath])
         return @"페어링 파일이 없어요. PC 설치기로 하나월드를 다시 설치해 주세요.";
     return nil;
+}
+
+// iOS 27 은 원격 짝 포트를 켤 때마다 새로 고른다(Husk #153 실측 49898↔49152, 12-15 iOS 27.2.1 끊김·재부팅해도 안 됨).
+// 49152 고정이면 우연히 맞는 폰만 된다. 광고된 포트를 모두 모아(같은 Wi-Fi 맥·아이패드 것도 섞이니 루프백 먼저) 차례로 시도한다.
+// Info.plist NSBonjourServices 에 _remotepairing._tcp 가 있어야 보인다.
++ (NSArray<NSNumber *> *)remotePairingPorts {
+    dispatch_queue_t q = dispatch_queue_create("world.hana.rp-ports", DISPATCH_QUEUE_SERIAL);
+    nw_parameters_t params = nw_parameters_create_secure_tcp(NW_PARAMETERS_DISABLE_PROTOCOL, NW_PARAMETERS_DEFAULT_CONFIGURATION);
+    nw_parameters_set_include_peer_to_peer(params, true);
+    nw_browser_t browser = nw_browser_create(nw_browse_descriptor_create_bonjour_service("_remotepairing._tcp", "local."), params);
+    NSMutableArray<NSNumber *> *loop = [NSMutableArray new], *other = [NSMutableArray new];
+    NSMutableArray *conns = [NSMutableArray new];
+    nw_browser_set_browse_results_changed_handler(browser, ^(nw_browse_result_t old, nw_browse_result_t found, bool batchComplete) {
+        if (!found || !(nw_browse_result_get_changes(old, found) & nw_browse_result_change_result_added)) return;
+        __block BOOL isLoop = NO;
+        nw_browse_result_enumerate_interfaces(found, ^bool(nw_interface_t iface) {
+            if (strncmp(nw_interface_get_name(iface), "lo", 2) == 0) isLoop = YES;
+            return true;
+        });
+        nw_connection_t c = nw_connection_create(nw_browse_result_copy_endpoint(found), params);
+        [conns addObject:c];
+        nw_connection_set_state_changed_handler(c, ^(nw_connection_state_t state, nw_error_t err) {
+            nw_connection_t conn = c; // 취소되면 Network 가 처리기를 놓아 고리가 풀린다
+            if ((state != nw_connection_state_ready && state != nw_connection_state_waiting)) return;
+            nw_path_t path = nw_connection_copy_current_path(conn);
+            nw_endpoint_t remote = path ? nw_path_copy_effective_remote_endpoint(path) : nil;
+            uint16_t port = (remote && nw_endpoint_get_type(remote) != nw_endpoint_type_bonjour_service) ? nw_endpoint_get_port(remote) : 0;
+            if (!port) return;
+            NSMutableArray *dst = isLoop ? loop : other;
+            if (![dst containsObject:@(port)]) [dst addObject:@(port)];
+            nw_connection_cancel(conn);
+        });
+        nw_connection_set_queue(c, q);
+        nw_connection_start(c);
+    });
+    nw_browser_set_queue(browser, q);
+    nw_browser_start(browser);
+    [NSThread sleepForTimeInterval:3];
+    __block NSMutableArray<NSNumber *> *out = nil;
+    dispatch_sync(q, ^{
+        nw_browser_cancel(browser);
+        for (nw_connection_t c in conns) nw_connection_cancel(c);
+        out = [loop mutableCopy];
+        for (NSNumber *p in other) if (![out containsObject:p]) [out addObject:p];
+    });
+    [out removeObject:@49152];
+    if (out.count > 3) [out removeObjectsInRange:NSMakeRange(3, out.count - 3)];
+    [out addObject:@49152]; // 못 찾으면 예전 그대로
+    NSLog(@"[HanaJIT] remote pairing ports %@", out);
+    return out;
 }
 
 + (void)enableForPID:(pid_t)pid scriptBase64:(NSString *)script completion:(void (^)(BOOL, NSString *))completion {
@@ -83,11 +134,16 @@ static NSMutableArray *runningExtensions; // 요청이 끝날 때까지 NSExtens
         finish(NO, @"JIT 도우미가 갑자기 꺼졌어요. 다시 시도해 주세요.");
     }];
 
-    NSExtensionItem *item = [NSExtensionItem new];
-    item.userInfo = @{@"pairing": pairing, @"pid": @(pid), @"script": script ?: @""};
-    [ext beginExtensionRequestWithInputItems:@[item] completion:^(NSUUID *uuid) {
-        if (!uuid) finish(NO, @"JIT 도우미가 시작되지 않았어요.");
-    }];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray *ports = self.remotePairingPorts; // 약 3초라 메인 밖에서
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSExtensionItem *item = [NSExtensionItem new];
+            item.userInfo = @{@"pairing": pairing, @"pid": @(pid), @"script": script ?: @"", @"ports": ports};
+            [ext beginExtensionRequestWithInputItems:@[item] completion:^(NSUUID *uuid) {
+                if (!uuid) finish(NO, @"JIT 도우미가 시작되지 않았어요.");
+            }];
+        });
+    });
 }
 
 + (BOOL)tunnelUp {

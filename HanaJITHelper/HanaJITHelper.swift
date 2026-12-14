@@ -57,27 +57,41 @@ private enum Work {
                   let script = info["script"] as? String, !script.isEmpty else {
                 throw fail(2, "대상 프로세스나 JIT 스크립트가 없어요.")
             }
-            do {
-                try enable(pid, pairingURL, paths, script)
-            } catch {
-                // 다른 준비가 먼저 DDI 를 올린 경우 한 번만 다시 (Madeira 와 같은 처리).
-                guard error.localizedDescription.contains("cryptex already exists"),
-                      (try? StikJIT.isDDIMounted(pairingFile: pairingURL)) == true else { throw error }
-                try enable(pid, pairingURL, paths, script)
+            // 본앱이 Bonjour 로 찾은 이 폰의 원격 짝 포트(끝은 49152). iOS 27 은 켤 때마다 바뀐다(HanaBuiltInJIT remotePairingPorts).
+            // 연결 단계에서 끊긴 것만 다음 포트로 넘어간다.
+            var ports = ((info["ports"] as? [NSNumber]) ?? []).map { $0.uint16Value }
+            if !ports.contains(49152) { ports.append(49152) }
+            var lastError: Error?
+            for port in ports {
+                do {
+                    do {
+                        try enable(pid, pairingURL, paths, script, port)
+                    } catch {
+                        // 다른 준비가 먼저 DDI 를 올린 경우 한 번만 다시 (Madeira 와 같은 처리).
+                        guard error.localizedDescription.contains("cryptex already exists"),
+                              (try? StikJIT.isDDIMounted(pairingFile: pairingURL)) == true else { throw error }
+                        try enable(pid, pairingURL, paths, script, port)
+                    }
+                    return ["ok": true, "message": "JIT 켜짐(포트 \(port))"]
+                } catch {
+                    lastError = error
+                    let m = error.localizedDescription
+                    guard m.contains("RSD tunnel") || m.contains("Connection reset") || m.contains("Connection refused")
+                            || m.contains("eof") else { break }
+                }
             }
-            return ["ok": true, "message": "JIT 켜짐"]
+            throw fail(20, "\(lastError?.localizedDescription ?? "?") [ports \(ports.map(String.init).joined(separator: ","))]")
         } catch {
             return ["ok": false, "message": error.localizedDescription]
         }
     }
 
-    static func enable(_ pid: Int32, _ pairing: URL, _ paths: DDIPaths, _ script: String) throws {
+    static func enable(_ pid: Int32, _ pairing: URL, _ paths: DDIPaths, _ script: String, _ port: UInt16) throws {
         // 터널은 방금 열었을 수 있어 WireGuard 앱의 다음 핸드셰이크(보통 5초 안)까지 넉넉히 기다린다.
         // (em_proxy 헤더의 test_emotional_damage 는 lib.rs 에 구현이 없어 쓰지 않는다.)
-        // 포트는 49152 고정(새 판 받기 HanaRefresh 와 같게). StikJIT 기본은 Bonjour 로 포트를 찾는데, 같은 Wi-Fi 의
-        // 맥·아이패드 광고를 집으면 이 폰의 엉뚱한 포트로 붙어 짝 주고받다 끊긴다(12-15 ConnectionReset, 새 판 받기는 됨).
         try StikJIT.enableJIT(targetPID: pid, pairingFile: pairing, ddiPaths: paths,
-                              configuration: StikJIT.Configuration(automaticallyDiscoverRSDPort: false,
+                              configuration: StikJIT.Configuration(rsdPort: port,
+                                                                   automaticallyDiscoverRSDPort: false,
                                                                    connectionTimeout: 12),
                               script: .customBase64(script), forceScript: true,
                               preparationProgress: { NSLog("[HanaJIT] prepare: %@", String(describing: $0)) },

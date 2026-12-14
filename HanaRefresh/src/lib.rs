@@ -54,6 +54,9 @@ struct Req {
     pairing_file: String,
     bundle_id: String,
     device_ip: String,
+    /// 본앱이 Bonjour 로 찾은 원격 짝 포트(iOS 27 은 켤 때마다 바뀐다). 비면 49152 만.
+    #[serde(default)]
+    rsd_ports: Vec<u16>,
     /// 있으면 앱 새 판을 받아 다시 설치(없으면 프로필만 연장).
     #[serde(default)]
     ipa_url: Option<String>,
@@ -261,7 +264,8 @@ async fn deliver(req: &Req, job: Job) -> Result<(), (&'static str, String)> {
     let file = std::fs::read(&req.pairing_file).map_err(|e| ("device", e.to_string()))?;
     RpPairingFile::from_bytes(&file).map_err(|e| ("device", format!("rp pairing: {e}")))?;
     let ip: std::net::IpAddr = req.device_ip.parse().map_err(|_| ("device", "bad ip".to_string()))?;
-    let addr = std::net::SocketAddr::new(ip, 49152); // 기기 원격 짝 포트(StikJIT rsdPort 기본값)
+    let ports = port_list(&req.rsd_ports);
+    let mut turn = 0usize;
     let rc = unsafe { em_proxy::start_emotional_damage(c"127.0.0.1:51830".as_ptr()) };
     let started = rc == 0;
     let mut last = String::new();
@@ -270,11 +274,13 @@ async fn deliver(req: &Req, job: Job) -> Result<(), (&'static str, String)> {
     let res = tokio::time::timeout(Duration::from_secs(limit), async {
         // 새 프록시는 WireGuard 앱의 다음 핸드셰이크(보통 5초 안)를 기다려야 해서, 빨리 실패하면 다시 붙는다.
         loop {
-            match install_rsd(&file, addr, &job).await {
+            let p = ports[turn % ports.len()];
+            turn += 1;
+            match install_rsd(&file, std::net::SocketAddr::new(ip, p), &job).await {
                 Ok(()) => break Ok(()),
                 // 짝을 거절당하면 다시 해도 같다. 연결 실패만 다시.
                 Err(e @ (Fail::Pairing(_) | Fail::Install(_))) => break Err(e),
-                Err(e) => last = format!("{e:?}"), // Debug: io 오류 종류(거절·도달 불가·끊김)까지 보이게
+                Err(e) => last = format!("{p}: {e:?}"), // Debug: io 오류 종류(거절·도달 불가·끊김)까지 보이게
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
@@ -346,7 +352,7 @@ async fn install_rsd(file: &[u8], addr: std::net::SocketAddr, job: &Job) -> Resu
 /// 돌려주는 글: "ok" | "reject <원문>"(짝 거절: 설치기에서 짝을 새로) | "net <원문>"(연결 문제) | "file <원문>".
 /// hana_refresh_free 로 푼다. 오래 걸릴 수 있어 메인 스레드가 아닌 곳에서 부른다.
 #[no_mangle]
-pub unsafe extern "C" fn hana_rp_check(pairing_file: *const c_char, device_ip: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn hana_rp_check(pairing_file: *const c_char, device_ip: *const c_char, ports: *const c_char) -> *mut c_char {
     let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> String {
         let (Ok(path), Ok(ip)) = (CStr::from_ptr(pairing_file).to_str(), CStr::from_ptr(device_ip).to_str()) else {
             return "file bad input".into();
@@ -360,26 +366,47 @@ pub unsafe extern "C" fn hana_rp_check(pairing_file: *const c_char, device_ip: *
             return format!("file rp pairing: {e}");
         }
         match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
-            Ok(rt) => rt.block_on(rp_check(&file, std::net::SocketAddr::new(ip, 49152))),
+            Ok(rt) => {
+                // "49898,49152" 처럼 본앱이 찾은 포트. 못 읽으면 49152 만.
+                let given: Vec<u16> = if ports.is_null() { vec![] } else {
+                    CStr::from_ptr(ports).to_str().unwrap_or("").split(',').filter_map(|s| s.trim().parse().ok()).collect()
+                };
+                rt.block_on(rp_check(&file, ip, &port_list(&given)))
+            }
             Err(e) => format!("net runtime {e}"),
         }
     }));
     CString::new(out.unwrap_or_else(|_| "net panic".into())).unwrap_or_default().into_raw()
 }
 
-async fn rp_check(file: &[u8], addr: std::net::SocketAddr) -> String {
+/// 찾은 포트(중복·49152 빼고 앞 3개) 뒤에 49152. iOS 27 은 원격 짝 포트를 켤 때마다 고른다(Husk #153).
+fn port_list(found: &[u16]) -> Vec<u16> {
+    let mut v: Vec<u16> = Vec::new();
+    for &p in found {
+        if p != 0 && p != 49152 && !v.contains(&p) && v.len() < 3 {
+            v.push(p);
+        }
+    }
+    v.push(49152);
+    v
+}
+
+async fn rp_check(file: &[u8], ip: std::net::IpAddr, ports: &[u16]) -> String {
     let rc = unsafe { em_proxy::start_emotional_damage(c"127.0.0.1:51830".as_ptr()) };
     let started = rc == 0;
     let mut last = String::new();
+    let mut turn = 0usize;
     // deliver 와 같이: 새 프록시는 WireGuard 앱의 다음 핸드셰이크를 기다려야 해서 연결 실패는 다시 붙는다.
     let res = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             // 한 번에 4초: 막 켠 프록시로 보낸 첫 SYN 이 답 없이 오래 매달려 다시 붙을 틈이 없었다(12-15 'net timeout' 빈칸).
-            match tokio::time::timeout(Duration::from_secs(4), verify_only(file, addr)).await {
+            let p = ports[turn % ports.len()];
+            turn += 1;
+            match tokio::time::timeout(Duration::from_secs(4), verify_only(file, std::net::SocketAddr::new(ip, p))).await {
                 Ok(Ok(())) => break "ok".to_string(),
                 Ok(Err(Fail::Pairing(m))) => break format!("reject {m}"),
-                Ok(Err(e)) => last = format!("{e:?}"),
-                Err(_) => last = "attempt 4s".to_string(),
+                Ok(Err(e)) => last = format!("{p}: {e:?}"),
+                Err(_) => last = format!("{p}: attempt 4s"),
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
@@ -404,4 +431,14 @@ async fn verify_only(file: &[u8], addr: std::net::SocketAddr) -> Result<(), Fail
         if m.contains("PairVerifyFailed") { Fail::Pairing(m) } else { Fail::Device(e) }
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn port_list_puts_found_first_and_49152_last() {
+        assert_eq!(super::port_list(&[]), vec![49152]);
+        assert_eq!(super::port_list(&[49152, 49898, 49898, 0]), vec![49898, 49152]);
+        assert_eq!(super::port_list(&[1, 2, 3, 4]), vec![1, 2, 3, 49152]);
+    }
 }

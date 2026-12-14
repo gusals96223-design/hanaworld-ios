@@ -4,6 +4,8 @@
 // 페어링 파일은 Documents/pairingFile.plist (PC 설치기가 넣거나 파일 앱으로 넣음).
 @interface HanaBuiltInJIT : NSObject
 + (NSString *)pairingFilePath;
+// 이 폰이 Bonjour 로 광고하는 원격 짝 포트(루프백 먼저, 끝에 49152). iOS 27 은 켤 때마다 바뀐다. 약 3초 걸려 메인 스레드 금지.
++ (NSArray<NSNumber *> *)remotePairingPorts;
 // nil 이면 쓸 수 있음. 아니면 못 쓰는 이유(사용자에게 보일 한국어).
 + (NSString *)unavailableReason;
 // completion 은 메인 스레드에서. ok=NO 면 message 가 이유.

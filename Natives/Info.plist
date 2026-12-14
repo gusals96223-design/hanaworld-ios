@@ -137,9 +137,10 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_altserver._tcp</string>
+		<string>_remotepairing._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Angel Aura Amethyst uses the local network to find and communicate with AltServer and LAN servers.</string>
+	<string>빠른 실행(JIT)을 켜려고 이 휴대폰의 연결 자리를 찾고, 같은 와이파이의 랜 서버를 찾아요.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Angel Aura Amethyst uses the microphone to enable support for voice chat mods.</string>
 	<key>UIApplicationSceneManifest</key>
