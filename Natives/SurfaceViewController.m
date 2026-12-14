@@ -699,20 +699,42 @@ static CFTimeInterval hanaImePulseAt;
     }
 }
 
+// 12-14 유저 "포켓몬 낚싯대에 미끼를 넣으려는데 우클릭이 안 돼서 안 넣어져요" — 안드로이드 하나 앱 HanaLongPress(bait1214 c8b1006)와 같은 규칙.
+// 칸 화면(코어 화면 종류 screen)에서 한 손가락: 0.4초 가만히 = 우클릭 한 번(미끼 넣기·빼기, 반 집기, 한 개 놓기), 5pt 넘게 끌기 = 왼쪽 누름(나눠 놓기).
+// 원래 아이폰은 꾹 누르기가 왼쪽 누름이라 우클릭 길이 없었다. 하나 화면(hana, 자기 꾹 누르기)·대전·메뉴·옛 코어·가상 마우스는 그대로.
+static BOOL hanaSlotScreen, hanaRightSent, hanaLeftDrag, hanaLongPressSlot;
+static CGPoint hanaDownPoint;
+
+- (BOOL)hanaSlotGestures {
+    return hanaSlotScreen && !isGrabbing && !virtualMouseEnabled && self.enableMouseGestures && currentHotbarSlot == -1;
+}
+
 - (void)sendTouchEvent:(UITouch *)touchEvent withUIEvent:(UIEvent *)uievent withEvent:(int)event
 {
     CGPoint locationInView = [touchEvent locationInView:self.rootView];
+    BOOL hanaStartDrag = NO;
 
     //if (touchEvent.view == self.surfaceView) {
         switch (event) {
             case ACTION_DOWN:
                 self.clickRange = CGRectMake(locationInView.x - 2, locationInView.y - 2, 5, 5);
                 self.shouldTriggerClick = YES;
+                if (touchEvent == self.primaryTouch) {
+                    hanaSlotScreen = [HanaScreenKind() isEqualToString:@"screen"];
+                    hanaRightSent = NO;
+                    hanaDownPoint = locationInView;
+                }
                 break;
 
             case ACTION_MOVE:
                 if (self.shouldTriggerClick && !CGRectContainsPoint(self.clickRange, locationInView)) {
                     self.shouldTriggerClick = NO;
+                }
+                // 우클릭이 나간 뒤에는 밀려도 끌기를 시작하지 않는다(방금 나눈 반을 다시 집지 않게). 두 손가락(스크롤)도 아님.
+                if (touchEvent == self.primaryTouch && !hanaLeftDrag && !hanaRightSent && [self hanaSlotGestures]
+                        && uievent.allTouches.count == 1
+                        && hypot(locationInView.x - hanaDownPoint.x, locationInView.y - hanaDownPoint.y) > 5) {
+                    hanaStartDrag = YES;
                 }
                 break;
         }
@@ -750,6 +772,10 @@ static CFTimeInterval hanaImePulseAt;
                 locationInView.y -= prevLocationInView.y;
             }
             [self sendTouchPoint:locationInView withEvent:event];
+            if (hanaStartDrag) {
+                hanaLeftDrag = YES;
+                CallbackBridge_nativeSendMouseButton(GLFW_MOUSE_BUTTON_LEFT, 1, 0);
+            }
         }
     //}
 }
@@ -907,6 +933,23 @@ static CFTimeInterval hanaImePulseAt;
         CGFloat screenScale = UIScreen.mainScreen.scale;
         currentHotbarSlot = self.enableHotbarGestures ?
             callback_SurfaceViewController_touchHotbar(location.x * screenScale, location.y * screenScale) : -1;
+    }
+    // 칸 화면: 꾹 누르기 = 우클릭 한 번(위 hanaSlotScreen 설명). 이미 끌기 중이면 아무것도 안 보내고, 손 뗄 때 왼쪽 떼기도 안 보낸다.
+    if (sender.state == UIGestureRecognizerStateBegan && [self hanaSlotGestures]) {
+        self.shouldTriggerClick = NO;
+        if (!hanaLeftDrag) {
+            hanaRightSent = YES;
+            CallbackBridge_nativeSendMouseButton(GLFW_MOUSE_BUTTON_RIGHT, 1, 0);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 33 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                CallbackBridge_nativeSendMouseButton(GLFW_MOUSE_BUTTON_RIGHT, 0, 0);
+            });
+        }
+        hanaLongPressSlot = YES;
+        return;
+    }
+    if (hanaLongPressSlot) {
+        if (sender.state != UIGestureRecognizerStateBegan && sender.state != UIGestureRecognizerStateChanged) hanaLongPressSlot = NO;
+        return;
     }
     if (sender.state == UIGestureRecognizerStateBegan) {
         self.shouldTriggerClick = NO;
@@ -1184,6 +1227,11 @@ static CGPoint hanaStart;
         }
         if (touch == hanaTouch) { HanaHudTouchSend(hanaCode, NO); hanaTouch = nil; continue; }
         [self sendTouchEvent:touch withUIEvent:event withEvent:ACTION_UP];
+    }
+    // 칸 화면 끌기 떼기 — 끝난 손가락은 위 sendTouchEvent 의 primaryTouch 줄까지 못 가므로(isTouchInactive) 여기서.
+    if (hanaLeftDrag && [self isTouchInactive:self.primaryTouch]) {
+        hanaLeftDrag = NO;
+        CallbackBridge_nativeSendMouseButton(GLFW_MOUSE_BUTTON_LEFT, 0, 0);
     }
 }
 
