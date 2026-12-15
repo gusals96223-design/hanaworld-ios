@@ -139,7 +139,10 @@ static NSMutableArray *runningExtensions; // 요청이 끝날 때까지 NSExtens
         NSArray *ports = self.remotePairingPorts; // 약 3초라 메인 밖에서
         dispatch_async(dispatch_get_main_queue(), ^{
             NSExtensionItem *item = [NSExtensionItem new];
-            item.userInfo = @{@"pairing": pairing, @"pid": @(pid), @"script": script ?: @"", @"ports": ports};
+            // 시험용: 문서 폴더의 hana-jit-lockdown-test 가 있으면 원격 짝 길을 건너뛴다(PC 에서 USB 로 넣고 뺀다).
+            NSString *flag = [self.pairingFilePath.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"hana-jit-lockdown-test"];
+            BOOL force = [NSFileManager.defaultManager fileExistsAtPath:flag];
+            item.userInfo = @{@"pairing": pairing, @"pid": @(pid), @"script": script ?: @"", @"ports": ports, @"forceLockdown": @(force)};
             [ext beginExtensionRequestWithInputItems:@[item] completion:^(NSUUID *uuid) {
                 if (!uuid) finish(NO, @"JIT 도우미가 시작되지 않았어요.");
             }];

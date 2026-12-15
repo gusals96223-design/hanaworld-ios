@@ -62,6 +62,8 @@ private enum Work {
             // 연결 단계에서 끊긴 것만 다음 포트로 넘어간다.
             var ports = ((info["ports"] as? [NSNumber]) ?? []).map { $0.uint16Value }
             if !ports.contains(49152) { ports.append(49152) }
+            StikJIT.hanaForceLockdown = (info["forceLockdown"] as? Bool) == true
+            StikJIT.hanaUsedLockdown = false
             var lastError: Error?
             for port in ports {
                 do {
@@ -73,7 +75,7 @@ private enum Work {
                               (try? StikJIT.isDDIMounted(pairingFile: pairingURL)) == true else { throw error }
                         try enable(pid, pairingURL, paths, script, port)
                     }
-                    return ["ok": true, "message": "JIT 켜짐(포트 \(port))"]
+                    return ["ok": true, "message": StikJIT.hanaUsedLockdown ? "JIT 켜짐(62078)" : "JIT 켜짐(포트 \(port))"]
                 } catch {
                     lastError = error
                     let m = error.localizedDescription
