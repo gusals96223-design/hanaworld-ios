@@ -13,4 +13,8 @@
 // WireGuard(em_proxy 터널, 주소 10.7.0.11, HanaWorldJIT)가 꺼져 있으면 '설정 넣기 / 켰어요' 창을 띄우고 YES.
 // 창에서 고르면 retry 를 부른다. 켜져 있거나 앱 안 JIT 를 못 쓰면 NO(그냥 진행).
 + (BOOL)askTunnelFrom:(UIViewController *)vc retry:(void (^)(void))retry;
+// HanaWorldJIT 터널 주소(10.7.0.11)가 이 폰에 있는지. 못 재면 YES.
++ (BOOL)tunnelUp;
+// 와이파이(en0)에 IPv4 가 있는지. 원격 짝 서비스는 셀룰러로 온 연결을 받지 않아(no cellular) 데이터만으로는 JIT 가 안 켜진다.
++ (BOOL)wifiUp;
 @end

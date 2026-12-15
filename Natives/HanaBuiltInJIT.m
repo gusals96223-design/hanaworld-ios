@@ -6,6 +6,7 @@
 #import "HanaBuiltInJIT.h"
 #import <dlfcn.h>
 #import <ifaddrs.h>
+#import <net/if.h>
 #import <arpa/inet.h>
 #import <Network/Network.h>
 
@@ -33,10 +34,10 @@ static NSMutableArray *runningExtensions; // 요청이 끝날 때까지 NSExtens
 }
 
 + (NSString *)unavailableReason {
-    if (getenv("LC_HOME_PATH")) return @"LiveContainer 안에서는 앱 안 JIT 를 쓸 수 없어요.";
+    if (getenv("LC_HOME_PATH")) return @"지금 설치된 방식으로는 앱 안 JIT 를 쓸 수 없어요.";
     if (!self.helperIdentifier) return @"JIT 도우미가 설치되지 않았어요. 앱을 다시 설치할 때 확장 프로그램을 빼지 마세요.";
     if (![NSFileManager.defaultManager fileExistsAtPath:self.pairingFilePath])
-        return @"페어링 파일이 없어요. PC 설치기로 하나월드를 다시 설치해 주세요.";
+        return @"빠른 실행(JIT) 연결 파일이 없어요. 운영진에게 문의해 주세요.";
     return nil;
 }
 
@@ -156,6 +157,16 @@ static NSMutableArray *runningExtensions; // 요청이 끝날 때까지 NSExtens
         inet_ntop(AF_INET, &((struct sockaddr_in *)i->ifa_addr)->sin_addr, buf, sizeof buf);
         up = strcmp(buf, "10.7.0.11") == 0; // HanaWorldJIT.conf 의 Address. 옛 HanaWorld(10.7.0.10·51820)는 SideStore 와 포트가 겹쳐 안 씀
     }
+    freeifaddrs(list);
+    return up;
+}
+
++ (BOOL)wifiUp {
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0) return YES; // 못 재면 막지 않는다
+    BOOL up = NO;
+    for (struct ifaddrs *i = list; i && !up; i = i->ifa_next)
+        up = i->ifa_addr && i->ifa_addr->sa_family == AF_INET && (i->ifa_flags & IFF_UP) && strcmp(i->ifa_name, "en0") == 0;
     freeifaddrs(list);
     return up;
 }

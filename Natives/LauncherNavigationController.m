@@ -466,7 +466,19 @@ static NSInteger hanaJITResets; // 휴대폰이 연결을 끊은 횟수(연달�
     [HanaBuiltInJIT enableForPID:getpid() scriptBase64:script completion:^(BOOL ok, NSString *message) {
         if (ok || isJITEnabled(false)) return;
         message = message ?: @"";
-        hanaJITDetail = message;
+        BOOL tunnel = HanaBuiltInJIT.tunnelUp, wifi = HanaBuiltInJIT.wifiUp;
+        hanaJITDetail = [NSString stringWithFormat:@"%@\n\nHanaWorldJIT: %@ · Wi-Fi: %@", message, tunnel ? @"on" : @"off", wifi ? @"on" : @"off"];
+        // 터널이 꺼졌거나 데이터만 켜졌으면 휴대폰이 받아 주지 않는다(12-15 실기기: 셀룰러는 거절·시간 초과). 원인부터 보이고 켜지면 이어서.
+        if (!tunnel || !wifi) {
+            hanaJITResets = 0;
+            hanaJITAlert.message = !tunnel
+                ? @"WireGuard 앱에서 HanaWorldJIT 를 켜 주세요.\n\n켜면 저절로 이어서 연결해요."
+                : @"와이파이에 연결해 주세요.\n\n빠른 실행(JIT)은 휴대폰이 와이파이에서만 받아 줘요. 연결되면 저절로 이어서 켜요.\n(게임이 켜진 뒤에는 데이터로 해도 돼요.)";
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (!isJITEnabled(false)) [weakSelf hanaTryJIT:script];
+            });
+            return;
+        }
         hanaJITDetailAction.enabled = message.length > 0;
         // RSD 터널을 맺다가 휴대폰이 끊음(ECONNRESET, 12-15 실기기). 유력한 원인: 짝 확인이 거절되면 idevice 가 PIN 없이
         // 새 짝 맺기로 넘어가고 휴대폰이 끊는다. 그래서 처음 끊기면 짝만 따로 확인해(HanaRefresh checkPairing) 거절이면
@@ -478,7 +490,7 @@ static NSInteger hanaJITResets; // 휴대폰이 연결을 끊은 횟수(연달�
             hanaJITAlert.message = @"연결 정보를 확인하고 있어요.";
             [HanaRefresh checkPairing:^(NSString *res) {
                 if (isJITEnabled(false)) return;
-                if (res) hanaJITDetail = [NSString stringWithFormat:@"%@\n\n짝 확인: %@", message, res];
+                if (res) hanaJITDetail = [NSString stringWithFormat:@"%@\n\n짝 확인: %@", hanaJITDetail, res];
                 if ([res hasPrefix:@"reject"]) {
                     hanaJITAlert.message = @"이 휴대폰과 맺은 빠른 실행(JIT) 연결 정보가 맞지 않아요.\n\n'자세히'를 눌러 복사한 내용을 운영진에게 보내 주세요.";
                     hanaJITRetryAction.enabled = YES;

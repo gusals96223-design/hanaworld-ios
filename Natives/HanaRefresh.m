@@ -247,6 +247,7 @@ static char *askCode(void *ctx, const char *paramsJSON) {
     NSString *why = HanaBuiltInJIT.unavailableReason;
     if (why) { [self alert:@"앱 기간 연장" message:why]; return; }
     if ([HanaBuiltInJIT askTunnelFrom:topVC() retry:^{ [self start:build]; }]) return;
+    if (!HanaBuiltInJIT.wifiUp) { [self alert:build ? @"새 판 받기" : @"앱 기간 연장" message:@"와이파이에 연결한 뒤 다시 눌러 주세요.\n휴대폰이 와이파이에서만 이 연결을 받아 줘요."]; return; }
     NSDictionary *acct = self.savedAccount;
     if (!acct) { [self askAccountThen:^{ [self start:build]; }]; return; }
 
@@ -310,17 +311,17 @@ static char *askCode(void *ctx, const char *paramsJSON) {
         [self forgetAccount];
         [self alert:@"애플 로그인 실패" message:[@"이메일이나 비밀번호가 맞지 않아요.\n'앱 기간 연장'을 다시 눌러 넣어 주세요." stringByAppendingString:detail]];
     } else if ([step isEqualToString:@"sign"]) {
-        [self alert:@"새 판을 설치하지 못했어요" message:[@"PC 설치기로 한 번 다시 설치해 주세요. 그 뒤부터는 여기서 새 판을 받을 수 있어요." stringByAppendingString:detail]];
+        [self alert:@"새 판을 설치하지 못했어요" message:[@"잠시 뒤 다시 받아 주세요.\n계속 안 되면 이 화면을 찍어 운영진에게 보내 주세요." stringByAppendingString:detail]];
     } else if ([step isEqualToString:@"install"]) {
         [self alert:@"새 판을 설치하지 못했어요" message:[@"폰 저장 공간이 1GB 넘게 남았는지 보고 다시 받아 주세요." stringByAppendingString:detail]];
     } else if ([step isEqualToString:@"download"]) {
         [self alert:@"새 판을 받지 못했어요" message:[@"와이파이 연결을 확인하고 다시 받아 주세요." stringByAppendingString:detail]];
     } else if ([step isEqualToString:@"apple"] && [err containsString:@"not found"]) {
-        [self alert:@"연장할 수 없어요" message:[@"이 앱을 설치한 애플 계정과 다른 계정이에요.\n설치할 때 쓴 계정으로 다시 넣거나, PC 설치기로 한 번 다시 설치해 주세요." stringByAppendingString:detail]];
+        [self alert:@"연장할 수 없어요" message:[@"이 앱을 설치한 애플 계정과 다른 계정이에요.\n설치할 때 쓴 계정으로 다시 넣어 주세요. 기억나지 않으면 운영진에게 문의해 주세요." stringByAppendingString:detail]];
         [self forgetAccount];
     } else if ([step isEqualToString:@"device"] && [err containsString:@"PairVerifyFailed"]) {
         // 휴대폰이 원격 짝을 거절(앱 안 JIT 의 끊김과 같은 원인). WireGuard 를 다시 켜도 안 풀린다.
-        [self alert:@"연결 정보가 맞지 않아요" message:[@"PC 설치기 설정에서 '저장된 페어링 삭제'를 누르고, 휴대폰을 다시 고른 뒤 하나월드를 다시 설치해 주세요." stringByAppendingString:detail]];
+        [self alert:@"연결 정보가 맞지 않아요" message:[@"이 화면을 찍어 운영진에게 보내 주세요." stringByAppendingString:detail]];
     } else if ([step isEqualToString:@"device"]) {
         [self alert:@"연장하지 못했어요" message:[@"WireGuard 앱에서 HanaWorldJIT 연결이 켜져 있는지 보고 다시 눌러 주세요." stringByAppendingString:detail]];
     } else {
