@@ -21,8 +21,11 @@
 
 static BOOL tunnelConfirmed; // 사용자가 '켰어요'를 누르면 재기 틀려도 막지 않는다
 static NSMutableArray *runningExtensions; // 요청이 끝날 때까지 NSExtension 을 붙잡아 둔다
+static NSString *lastLog; // 마지막 실패의 연결 기록(도우미가 거름)
 
 @implementation HanaBuiltInJIT
+
++ (NSString *)lastLog { return lastLog; }
 
 + (NSString *)pairingFilePath {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -129,6 +132,7 @@ static void hanaResolved(DNSServiceRef ref, DNSServiceFlags flags, uint32_t ifIn
 
     [ext setRequestCompletionBlock:^(NSUUID *uuid, NSArray *items) {
         NSDictionary *info = ((NSExtensionItem *)items.firstObject).userInfo;
+        lastLog = info[@"log"];
         if (!info[@"ok"]) { finish(NO, @"JIT 도우미가 답 없이 끝났어요."); return; }
         finish([info[@"ok"] boolValue], info[@"message"]);
     }];

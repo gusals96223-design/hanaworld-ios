@@ -467,7 +467,9 @@ static NSInteger hanaJITResets; // 휴대폰이 연결을 끊은 횟수(연달�
         if (ok || isJITEnabled(false)) return;
         message = message ?: @"";
         BOOL tunnel = HanaBuiltInJIT.tunnelUp, wifi = HanaBuiltInJIT.wifiUp;
-        hanaJITDetail = [NSString stringWithFormat:@"%@\n\nHanaWorldJIT: %@ · Wi-Fi: %@", message, tunnel ? @"on" : @"off", wifi ? @"on" : @"off"];
+        NSString *log = HanaBuiltInJIT.lastLog;
+        hanaJITDetail = [NSString stringWithFormat:@"%@\n\nHanaWorldJIT: %@ · Wi-Fi: %@%@", message, tunnel ? @"on" : @"off", wifi ? @"on" : @"off",
+            log.length ? [@"\n\n연결 기록:\n" stringByAppendingString:log] : @""];
         // 터널이 꺼졌거나 데이터만 켜졌으면 휴대폰이 받아 주지 않는다(12-15 실기기: 셀룰러는 거절·시간 초과). 원인부터 보이고 켜지면 이어서.
         if (!tunnel || !wifi) {
             hanaJITResets = 0;

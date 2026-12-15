@@ -204,3 +204,23 @@ index ddad7b1..e49fdb8 100644
          }
      }
  
+diff --git a/Sources/HanaLog.swift b/Sources/HanaLog.swift
+new file mode 100644
+index 0000000..3b18e51
+--- /dev/null
++++ b/Sources/HanaLog.swift
+@@ -0,0 +1,14 @@
++import Foundation
++@_implementationOnly import idevice
++
++// hana: idevice 연결 기록(debug)을 파일로 남긴다. 실패하면 도우미가 걸러서 본앱 '자세히'에 붙인다(12-15).
++public enum HanaLog {
++    /// 프로세스에 한 번만 켜진다. 두 번째부터는 AlreadyInitialized(-2)로 그대로 둔다. 화면(console)은 끈다.
++    @discardableResult
++    public static func start(path: String) -> Int32 {
++        guard let p = strdup(path) else { return -3 }
++        defer { free(p) }
++        return idevice_init_logger(IdeviceLogLevel(rawValue: 0), IdeviceLogLevel(rawValue: 4), p).rawValue
++    }
++}
++

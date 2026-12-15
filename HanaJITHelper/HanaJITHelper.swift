@@ -42,8 +42,12 @@ private enum Work {
         let root = manager.urls(for: .libraryDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("StikJIT", isDirectory: true)
         let paths = DDIPaths.default(in: root)
+        let logURL = root.appendingPathComponent("idevice.log")
+        var logStart: UInt64 = 0
         do {
             try manager.createDirectory(at: root, withIntermediateDirectories: true)
+            HanaLog.start(path: logURL.path)
+            logStart = (try? manager.attributesOfItem(atPath: logURL.path)[.size] as? NSNumber)?.uint64Value ?? 0
             guard let pairing = info["pairing"] as? Data, !pairing.isEmpty else {
                 throw fail(1, "페어링 파일이 없어요.")
             }
@@ -90,8 +94,22 @@ private enum Work {
             }
             throw fail(20, "\(lastError?.localizedDescription ?? "?") [ports \(ports.map(String.init).joined(separator: ",")), tries \(turn)]")
         } catch {
-            return ["ok": false, "message": error.localizedDescription]
+            return ["ok": false, "message": error.localizedDescription, "log": connectionLog(logURL, from: logStart)]
         }
+    }
+
+    /// 이번 요청의 연결 기록. 기록 머리줄만 남기고(여러 줄 덤프는 빠짐) 짝 파일·키가 찍힐 수 있는 줄은 빼고 끝 80줄.
+    static func connectionLog(_ url: URL, from offset: UInt64) -> String {
+        guard let h = try? FileHandle(forReadingFrom: url) else { return "(연결 기록 없음)" }
+        defer { try? h.close() }
+        try? h.seek(toOffset: offset)
+        let text = String(decoding: h.readDataToEndOfFile(), as: UTF8.self)
+        let secret = ["rppairingfile", "decrypted", "plaintext", "proof", "pairingdata", "tlv", "private", "psk", "secret", "salt"]
+        let lines = text.split(separator: "\n").filter { line in
+            let l = line.lowercased()
+            return ["debug", "info", "warn", "error"].contains { l.contains($0) } && !secret.contains { l.contains($0) }
+        }.map { String($0.prefix(220)) }
+        return lines.isEmpty ? "(연결 기록 없음, \(text.count)자)" : lines.suffix(80).joined(separator: "\n")
     }
 
     static func enable(_ pid: Int32, _ pairing: URL, _ paths: DDIPaths, _ script: String, _ port: UInt16) throws {

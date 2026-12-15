@@ -9,6 +9,8 @@
 // nil 이면 쓸 수 있음. 아니면 못 쓰는 이유(사용자에게 보일 한국어).
 + (NSString *)unavailableReason;
 // completion 은 메인 스레드에서. ok=NO 면 message 가 이유.
+// 마지막 실패 때 도우미가 돌려준 연결 기록(키 줄 뺌). 없으면 nil.
++ (NSString *)lastLog;
 + (void)enableForPID:(pid_t)pid scriptBase64:(NSString *)script completion:(void (^)(BOOL ok, NSString *message))completion;
 // WireGuard(em_proxy 터널, 주소 10.7.0.11, HanaWorldJIT)가 꺼져 있으면 '설정 넣기 / 켰어요' 창을 띄우고 YES.
 // 창에서 고르면 retry 를 부른다. 켜져 있거나 앱 안 JIT 를 못 쓰면 NO(그냥 진행).
