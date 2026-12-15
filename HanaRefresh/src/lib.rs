@@ -8,7 +8,7 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use idevice::{
@@ -44,6 +44,16 @@ use serde::Deserialize;
 pub type TfaFn = unsafe extern "C" fn(ctx: *mut c_void, params_json: *const c_char) -> *mut c_char;
 
 static ABORTED: AtomicBool = AtomicBool::new(false);
+/// 지금 단계(1 애플 로그인 · 2 서명 · 3 앱 설치 · 4 기간 설치) * 1000 + 그 단계 진행(0~1000). 본앱 진행 막대가 읽는다.
+static PROGRESS: AtomicU32 = AtomicU32::new(0);
+fn prog(stage: u32, permille: u32) {
+    PROGRESS.store(stage * 1000 + permille.min(1000), Ordering::Relaxed);
+}
+
+#[no_mangle]
+pub extern "C" fn hana_refresh_progress() -> u32 {
+    PROGRESS.load(Ordering::Relaxed)
+}
 
 #[derive(Deserialize)]
 struct Req {
@@ -60,6 +70,9 @@ struct Req {
     /// 있으면 앱 새 판을 받아 다시 설치(없으면 프로필만 연장).
     #[serde(default)]
     ipa_url: Option<String>,
+    /// 본앱이 미리(백그라운드로) 받아 둔 새 판 파일. 있으면 ipa_url 로 다시 받지 않는다. 정리는 본앱 몫.
+    #[serde(default)]
+    ipa_file: Option<String>,
     /// PC 설치기가 Documents 에 넣어 준 인증서 개인 키(pkcs8 der) 경로.
     #[serde(default)]
     cert_key: Option<String>,
@@ -121,6 +134,7 @@ async fn run(req: Req, cb: Cb) -> Result<i64, (&'static str, String)> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let _ = isideload::init();
     ABORTED.store(false, Ordering::Relaxed);
+    prog(1, 0);
     let apple = |e: rootcause::Report| ("apple", e.to_string());
 
     let tfa = move |params: TwoFactorCallbackParams| async move {
@@ -174,8 +188,11 @@ async fn run(req: Req, cb: Cb) -> Result<i64, (&'static str, String)> {
         .or(teams.first())
         .cloned()
         .ok_or(("apple", "no team".to_string()))?;
-    if let Some(url) = req.ipa_url.clone().filter(|u| !u.is_empty()) {
+    let url = req.ipa_url.clone().unwrap_or_default();
+    if !url.is_empty() || req.ipa_file.is_some() {
+        prog(2, 0);
         let app = sign_new_build(&req, dev, team, &url).await?;
+        prog(3, 0);
         let res = deliver(&req, Job::App(app.clone())).await;
         let _ = std::fs::remove_dir_all(&app);
         res?;
@@ -200,6 +217,7 @@ async fn run(req: Req, cb: Cb) -> Result<i64, (&'static str, String)> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
+    prog(4, 0);
     deliver(&req, Job::Profile(profile.encoded_profile.into())).await?;
     Ok(expires)
 }
@@ -223,6 +241,10 @@ async fn sign_new_build(
         }
     }
 
+    // 본앱이 받아 둔 파일이 있으면 그대로 쓴다(서명이 실패해도 200MB 를 다시 받지 않게 남겨 둔다).
+    if let Some(ipa) = req.ipa_file.as_deref().map(PathBuf::from).filter(|p| p.is_file()) {
+        return sign_ipa(dev, team, email, fs, ipa, false).await;
+    }
     let dl = |e: reqwest::Error| ("download", format!("{e:?}"));
     let ipa = store.join("update.ipa");
     let mut resp = reqwest::Client::new()
@@ -237,7 +259,17 @@ async fn sign_new_build(
         out.write_all(&chunk).map_err(|e| ("download", e.to_string()))?;
     }
     drop(out);
+    sign_ipa(dev, team, email, fs, ipa, true).await
+}
 
+async fn sign_ipa(
+    dev: DeveloperSession,
+    team: DeveloperTeam,
+    email: String,
+    fs: FsStorage,
+    ipa: PathBuf,
+    own_file: bool,
+) -> Result<PathBuf, (&'static str, String)> {
     // 설치기(installer/src-tauri/src/account.rs)와 같은 설정. 인증서 한도에 걸리면 남의 인증서를 지우지 않고 실패(MaxCertsBehavior 기본 Error).
     let mut sideloader = SideloaderBuilder::<MaxCertsCallbackBox, ExtensionsBehaviorCallbackBox>::new(dev, email)
         .machine_name("iloader".into())
@@ -245,9 +277,12 @@ async fn sign_new_build(
         .extensions_behavior(ExtensionsBehaviorSelection::Fixed(ExtensionsBehavior::ReuseMain))
         .build();
     let signed = sideloader
-        .sign_app(ipa.clone(), Some(team), true, None::<fn(f32) -> std::future::Ready<()>>, None, None)
+        // 서명 진행은 0~0.3 까지만 알려 주고 나머지(실제 서명)는 말이 없다. 0.3 을 단계 절반으로 본다.
+        .sign_app(ipa.clone(), Some(team), true, Some(|p: f32| { prog(2, (p / 0.3 * 500.0) as u32); std::future::ready(()) }), None, None)
         .await;
-    let _ = std::fs::remove_file(&ipa);
+    if own_file {
+        let _ = std::fs::remove_file(&ipa);
+    }
     signed.map(|(app, _)| app).map_err(|e| ("sign", format!("{e:?}")))
 }
 
@@ -342,7 +377,7 @@ async fn install_rsd(file: &[u8], addr: std::net::SocketAddr, job: &Job) -> Resu
             let mut mis = MisagentClient::connect_rsd(&mut adapter, &mut handshake).await?;
             mis.install(profile.clone()).await?;
         }
-        Job::App(path) => isideload::sideload::install::install_app_rsd(&mut adapter, &mut handshake, path, |_| {})
+        Job::App(path) => isideload::sideload::install::install_app_rsd(&mut adapter, &mut handshake, path, |p| prog(3, p as u32 * 10))
             .await
             .map_err(|e| Fail::Install(format!("{e:?}")))?,
     }

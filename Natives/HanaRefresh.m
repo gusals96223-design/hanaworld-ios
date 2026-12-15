@@ -7,6 +7,7 @@
 #if HANA_REFRESH
 char *hana_refresh(const char *req, char *(*cb)(void *ctx, const char *params), void *ctx);
 void hana_refresh_free(char *s);
+unsigned int hana_refresh_progress(void);
 char *hana_rp_check(const char *pairing_file, const char *device_ip, const char *ports);
 #endif
 
@@ -17,6 +18,51 @@ static BOOL running;
 // 앱 새 판은 이 공개 저장소의 릴리스(태그 b<CI 판 번호>)에서 받는다. CI(hana-build.yml)가 올린다.
 static NSString *const kRepo = @"gusals96223-design/hanaworld-ios";
 static NSString *const kIpaName = @"org.angelauramc.amethyst-1.0-ios.ipa";
+
+#pragma mark 새 버전 미리 받기(백그라운드)
+
+// 새 버전은 앱을 켜서 알아챈 순간부터 뒤에서(백그라운드 세션) 받아 둔다. 화면을 꺼도, 받는 중 앱이 내려가도 iOS 가 이어 받는다.
+static NSURLSession *dlSession;
+static double dlFraction;            // 받는 중인 판의 진행(0~1)
+static NSInteger dlWaitBuild;        // '새 버전 설치'를 누르고 다 받기를 기다리는 판
+static void (^dlDone)(NSString *err); // 그 판을 다 받으면(또는 실패하면) 메인 스레드에서 한 번 부른다
+
+static NSString *storeDir(void) {
+    NSString *d = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"HanaRefresh"];
+    [NSFileManager.defaultManager createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:nil];
+    return d;
+}
+
+static NSString *ipaPath(NSInteger build) {
+    return [storeDir() stringByAppendingPathComponent:[NSString stringWithFormat:@"update-b%ld.ipa", (long)build]];
+}
+
+@interface HanaUpdateDownload : NSObject <NSURLSessionDownloadDelegate>
+@end
+
+@implementation HanaUpdateDownload
+- (void)URLSession:(NSURLSession *)s downloadTask:(NSURLSessionDownloadTask *)t didWriteData:(int64_t)n totalBytesWritten:(int64_t)written totalBytesExpectedToWrite:(int64_t)total {
+    if (total > 0) dlFraction = (double)written / total;
+}
+- (void)URLSession:(NSURLSession *)s downloadTask:(NSURLSessionDownloadTask *)t didFinishDownloadingToURL:(NSURL *)loc {
+    // 이 함수가 끝나면 iOS 가 임시 파일을 지우니 여기서 옮긴다. 오류 응답(404 등)은 버린다.
+    if (((NSHTTPURLResponse *)t.response).statusCode != 200) return;
+    NSString *dst = ipaPath(t.taskDescription.integerValue);
+    [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
+    [NSFileManager.defaultManager moveItemAtURL:loc toURL:[NSURL fileURLWithPath:dst] error:nil];
+}
+- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)e {
+    NSInteger code = ((NSHTTPURLResponse *)t.response).statusCode;
+    NSString *err = e ? e.localizedDescription : (code != 200 ? [NSString stringWithFormat:@"HTTP %ld", (long)code] : nil);
+    NSInteger build = t.taskDescription.integerValue;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (build != dlWaitBuild || !dlDone || e.code == NSURLErrorCancelled) return;
+        void (^cb)(NSString *) = dlDone;
+        dlDone = nil;
+        cb(err);
+    });
+}
+@end
 
 @implementation HanaRefresh
 
@@ -170,6 +216,42 @@ static char *askCode(void *ctx, const char *paramsJSON) {
     }] resume];
 }
 
++ (void)setupDownloads {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // 켤 때 같은 이름으로 다시 만들어야 앱이 꺼진 동안 끝난 받기 결과도 넘겨받는다.
+        NSURLSessionConfiguration *c = [NSURLSessionConfiguration backgroundSessionConfigurationWithIdentifier:@"kr.hanaworld.update"];
+        c.allowsCellularAccess = NO; // 약 200MB. 와이파이에서만
+        dlSession = [NSURLSession sessionWithConfiguration:c delegate:[HanaUpdateDownload new] delegateQueue:nil];
+        // 이미 깔린 판 이하의 파일(설치 뒤 남은 것)은 지운다.
+        for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:storeDir() error:nil]) {
+            if ([f hasPrefix:@"update-b"] && [f substringFromIndex:8].integerValue <= self.myBuild)
+                [NSFileManager.defaultManager removeItemAtPath:[storeDir() stringByAppendingPathComponent:f] error:nil];
+        }
+    });
+}
+
+// build 판을 뒤에서 받기 시작(이미 받는 중이면 그대로). done 을 주면 다 받았을 때(또는 실패) 부른다. 메인 스레드에서.
++ (void)prefetch:(NSInteger)build then:(void (^)(NSString *err))done {
+    [self setupDownloads];
+    [dlSession getAllTasksWithCompletionHandler:^(NSArray<NSURLSessionTask *> *tasks) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([NSFileManager.defaultManager fileExistsAtPath:ipaPath(build)]) { if (done) done(nil); return; }
+            BOOL have = NO;
+            for (NSURLSessionTask *t in tasks) {
+                if (t.taskDescription.integerValue == build) have = YES; else [t cancel]; // 옛 판 받기는 멈춘다
+            }
+            if (done) { dlWaitBuild = build; dlDone = done; }
+            if (have) return;
+            dlFraction = 0;
+            NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"https://github.com/%@/releases/download/b%ld/%@", kRepo, (long)build, kIpaName]];
+            NSURLSessionDownloadTask *t = [dlSession downloadTaskWithURL:u];
+            t.taskDescription = @(build).stringValue;
+            [t resume];
+        });
+    }];
+}
+
 + (BOOL)expiringSoon {
     NSDate *exp = self.expiryDate;
     return !exp || [exp timeIntervalSinceNow] <= 3 * 86400;
@@ -180,13 +262,17 @@ static char *askCode(void *ctx, const char *paramsJSON) {
     [self latestBuild:^(NSInteger latest) {
         NSInteger mine = self.myBuild;
         if (mine > 0 && latest > mine) {
-            UIAlertController *a = [UIAlertController alertControllerWithTitle:@"새 판이 나왔어요"
-                message:@"받으면 고친 점이 바로 들어가고 7일 기간도 새로 받아요.\n약 200MB를 받으니 와이파이에서 받아 주세요.\n설치가 끝나면 앱이 꺼져요. 다시 켜 주세요."
-                preferredStyle:UIAlertControllerStyleAlert];
+            [self prefetch:latest then:nil];
+            BOOL ready = [NSFileManager.defaultManager fileExistsAtPath:ipaPath(latest)];
+            NSString *msg = ready
+                ? @"새 버전을 미리 받아 두었어요. 설치만 하면 돼요.\n고친 점이 바로 들어가고 7일 기간도 새로 받아요.\n설치가 끝나면 앱이 꺼져요. 다시 켜 주세요."
+                : @"새 버전을 뒤에서 받고 있어요(약 200MB, 와이파이에서만).\n'새 버전 설치'를 누르면 다 받는 대로 바로 설치해요.\n고친 점이 바로 들어가고 7일 기간도 새로 받아요.\n설치가 끝나면 앱이 꺼져요. 다시 켜 주세요.";
+            UIAlertController *a = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"새 버전이 나왔어요 (b%ld → b%ld)", (long)mine, (long)latest]
+                message:msg preferredStyle:UIAlertControllerStyleAlert];
             [a addAction:[UIAlertAction actionWithTitle:@"나중에" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) {
                 if (manual || self.expiringSoon) [self start:0];
             }]];
-            [a addAction:[UIAlertAction actionWithTitle:@"새 판 받기" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+            [a addAction:[UIAlertAction actionWithTitle:@"새 버전 설치" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
                 [self start:latest];
             }]];
             [topVC() presentViewController:a animated:YES completion:nil];
@@ -199,6 +285,7 @@ static char *askCode(void *ctx, const char *paramsJSON) {
 #pragma mark 연장
 
 + (void)checkAtLaunch {
+    [self setupDownloads];
     // 처음 켤 때 한 번 애플 계정을 받아 두면, 그 뒤엔 남은 날이 3일 아래로 줄 때마다 켤 때 알아서 연장한다.
     if (!self.savedAccount) {
         // 계정을 안 넣었어도 새 판은 켤 때마다 묻는다(받기를 누르면 그때 계정을 묻는다). 기간 연장만은 처음 한 번만 묻는다.
@@ -247,20 +334,43 @@ static char *askCode(void *ctx, const char *paramsJSON) {
     NSString *why = HanaBuiltInJIT.unavailableReason;
     if (why) { [self alert:@"앱 기간 연장" message:why]; return; }
     if ([HanaBuiltInJIT askTunnelFrom:topVC() retry:^{ [self start:build]; }]) return;
-    if (!HanaBuiltInJIT.wifiUp) { [self alert:build ? @"새 판 받기" : @"앱 기간 연장" message:@"와이파이에 연결한 뒤 다시 눌러 주세요.\n휴대폰이 와이파이에서만 이 연결을 받아 줘요."]; return; }
+    if (!HanaBuiltInJIT.wifiUp) { [self alert:build ? @"새 버전 설치" : @"앱 기간 연장" message:@"와이파이에 연결한 뒤 다시 눌러 주세요.\n휴대폰이 와이파이에서만 이 연결을 받아 줘요."]; return; }
     NSDictionary *acct = self.savedAccount;
     if (!acct) { [self askAccountThen:^{ [self start:build]; }]; return; }
 
     running = YES;
-    UIAlertController *wait = build
-        ? [UIAlertController alertControllerWithTitle:@"새 판 받는 중…" message:@"새 판을 받아 이 폰에서 설치해요. 몇 분 걸려요.\n앱을 닫거나 화면을 끄지 말고 기다려 주세요.\n끝나면 앱이 꺼져요. 다시 켜 주세요." preferredStyle:UIAlertControllerStyleAlert]
-        : [UIAlertController alertControllerWithTitle:@"앱 기간 연장 중…" message:@"애플에서 새 7일 기간을 받고 있어요.\n잠시만 기다려 주세요." preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *wait = [UIAlertController alertControllerWithTitle:build ? @"새 버전 설치 중…" : @"앱 기간 연장 중…" message:@"" preferredStyle:UIAlertControllerStyleAlert];
+    // 진행 막대는 알림 맨 아래 빈 줄(메시지 끝 \n\n) 자리에 둔다.
+    UIProgressView *bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    bar.translatesAutoresizingMaskIntoConstraints = NO;
+    [wait.view addSubview:bar];
+    [NSLayoutConstraint activateConstraints:@[
+        [bar.leadingAnchor constraintEqualToAnchor:wait.view.leadingAnchor constant:20],
+        [bar.trailingAnchor constraintEqualToAnchor:wait.view.trailingAnchor constant:-20],
+        [bar.bottomAnchor constraintEqualToAnchor:wait.view.bottomAnchor constant:-20]]];
+    void (^show)(NSString *, float) = ^(NSString *line, float f) {
+        wait.message = [NSString stringWithFormat:@"%@\n앱을 닫거나 화면을 끄지 말고 기다려 주세요.%@\n\n", line, build ? @"\n끝나면 앱이 꺼져요. 다시 켜 주세요." : @""];
+        [bar setProgress:f animated:YES];
+    };
+    show(build ? @"새 버전 받는 중" : @"애플에 연결하는 중", 0);
     [topVC() presentViewController:wait animated:YES completion:nil];
-    UIApplication.sharedApplication.idleTimerDisabled = YES; // 받는 동안 화면이 꺼지면 앱이 멈춘다
+    UIApplication.sharedApplication.idleTimerDisabled = YES; // 설치하는 동안 화면이 꺼지면 앱이 멈춘다
+
+    // 새 버전: 받기 0~50% → 애플 계정 → 서명 → 설치. 연장: 애플 계정 → 기간 넣기. 0.3초마다 다시 그린다.
+    __block BOOL downloading = build != 0, started = NO;
+    NSTimer *tick = [NSTimer scheduledTimerWithTimeInterval:0.3 repeats:YES block:^(NSTimer *t) {
+        if (downloading) { show([NSString stringWithFormat:@"새 버전 받는 중 %d%%", (int)(dlFraction * 100)], dlFraction * 0.5); return; }
+        if (!started) return;
+        unsigned int p = hana_refresh_progress(), stage = MIN(p / 1000, 4u);
+        float in = (p % 1000) / 1000.0f;
+        static NSString *const names[] = {@"준비하는 중", @"애플 계정 확인 중", @"앱 서명 중", @"폰에 설치하는 중", @"새 기간 넣는 중"};
+        static const float from[] = {0.5f, 0.5f, 0.55f, 0.65f, 0.5f}, span[] = {0, 0.05f, 0.10f, 0.35f, 0.5f};
+        NSString *line = stage == 3 ? [NSString stringWithFormat:@"%@ %d%%", names[3], (int)(in * 100)] : names[stage];
+        show(line, build ? from[stage] + span[stage] * in : (stage == 4 ? 0.5f + 0.5f * in : 0.3f));
+    }];
 
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    NSString *store = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"HanaRefresh"];
-    [NSFileManager.defaultManager createDirectoryAtPath:store withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *store = storeDir();
     NSMutableDictionary *req = [@{
         @"email": acct[@"email"], @"password": acct[@"password"],
         @"anisette": @"mac-ani.jkcoxson.com", // PC 설치기 기본값과 같게
@@ -274,19 +384,32 @@ static char *askCode(void *ctx, const char *paramsJSON) {
         // PC 설치기가 넣어 준 인증서 키. 있으면 설치기 인증서를 다시 써서 무료 계정 인증서 한도(2개)에 안 걸린다.
         req[@"cert_key"] = [docs stringByAppendingPathComponent:@"HanaRefresh-cert.key"];
     }
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        // iOS 27 은 원격 짝 포트를 켤 때마다 바꾼다. 49152 고정이면 새 판 받기도 그 폰에서 끊긴다.
-        req[@"rsd_ports"] = HanaBuiltInJIT.remotePairingPorts;
-        NSString *reqJSON = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:req options:0 error:nil] encoding:NSUTF8StringEncoding];
-        char *out = hana_refresh(reqJSON.UTF8String, askCode, NULL);
-        NSDictionary *res = out ? [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:out length:strlen(out)] options:0 error:nil] : nil;
-        hana_refresh_free(out);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            running = NO;
-            UIApplication.sharedApplication.idleTimerDisabled = NO;
-            [wait dismissViewControllerAnimated:YES completion:^{ [self finish:res updated:build != 0]; }];
+    void (^end)(NSDictionary *) = ^(NSDictionary *res) {
+        [tick invalidate];
+        running = NO;
+        UIApplication.sharedApplication.idleTimerDisabled = NO;
+        [wait dismissViewControllerAnimated:YES completion:^{ [self finish:res updated:build != 0]; }];
+    };
+    void (^install)(void) = ^{
+        downloading = NO;
+        // 미리 받은 파일을 넘긴다. 없으면 Rust 가 ipa_url 로 직접 받는다.
+        if (build) req[@"ipa_file"] = ipaPath(build);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            // iOS 27 은 원격 짝 포트를 켤 때마다 바꾼다. 49152 고정이면 새 버전 설치도 그 폰에서 끊긴다.
+            req[@"rsd_ports"] = HanaBuiltInJIT.remotePairingPorts;
+            NSString *reqJSON = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:req options:0 error:nil] encoding:NSUTF8StringEncoding];
+            started = YES;
+            char *out = hana_refresh(reqJSON.UTF8String, askCode, NULL);
+            NSDictionary *res = out ? [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:out length:strlen(out)] options:0 error:nil] : nil;
+            hana_refresh_free(out);
+            dispatch_async(dispatch_get_main_queue(), ^{ end(res); });
         });
-    });
+    };
+    if (!build) { install(); return; }
+    [self prefetch:build then:^(NSString *err) {
+        if (err) end(@{@"ok": @NO, @"step": @"download", @"error": err});
+        else install();
+    }];
 #endif
 }
 
@@ -294,7 +417,7 @@ static char *askCode(void *ctx, const char *paramsJSON) {
     NSLog(@"[HanaRefresh] %@ %@", res[@"step"] ?: @"ok", res[@"error"] ?: @"");
     if ([res[@"ok"] boolValue] && updated) {
         // 보통은 설치가 끝나며 앱이 먼저 꺼져 여기까지 오지 않는다.
-        [self alert:@"새 판 설치 완료" message:@"앱을 완전히 닫고 다시 켜 주세요."];
+        [self alert:@"새 버전 설치 완료" message:@"앱을 완전히 닫고 다시 켜 주세요."];
         return;
     }
     if ([res[@"ok"] boolValue]) {
@@ -311,11 +434,11 @@ static char *askCode(void *ctx, const char *paramsJSON) {
         [self forgetAccount];
         [self alert:@"애플 로그인 실패" message:[@"이메일이나 비밀번호가 맞지 않아요.\n'앱 기간 연장'을 다시 눌러 넣어 주세요." stringByAppendingString:detail]];
     } else if ([step isEqualToString:@"sign"]) {
-        [self alert:@"새 판을 설치하지 못했어요" message:[@"잠시 뒤 다시 받아 주세요.\n계속 안 되면 이 화면을 찍어 운영진에게 보내 주세요." stringByAppendingString:detail]];
+        [self alert:@"새 버전을 설치하지 못했어요" message:[@"잠시 뒤 다시 받아 주세요.\n계속 안 되면 이 화면을 찍어 운영진에게 보내 주세요." stringByAppendingString:detail]];
     } else if ([step isEqualToString:@"install"]) {
-        [self alert:@"새 판을 설치하지 못했어요" message:[@"폰 저장 공간이 1GB 넘게 남았는지 보고 다시 받아 주세요." stringByAppendingString:detail]];
+        [self alert:@"새 버전을 설치하지 못했어요" message:[@"폰 저장 공간이 1GB 넘게 남았는지 보고 다시 받아 주세요." stringByAppendingString:detail]];
     } else if ([step isEqualToString:@"download"]) {
-        [self alert:@"새 판을 받지 못했어요" message:[@"와이파이 연결을 확인하고 다시 받아 주세요." stringByAppendingString:detail]];
+        [self alert:@"새 버전을 받지 못했어요" message:[@"와이파이 연결을 확인하고 다시 받아 주세요." stringByAppendingString:detail]];
     } else if ([step isEqualToString:@"apple"] && [err containsString:@"not found"]) {
         [self alert:@"연장할 수 없어요" message:[@"이 앱을 설치한 애플 계정과 다른 계정이에요.\n설치할 때 쓴 계정으로 다시 넣어 주세요. 기억나지 않으면 운영진에게 문의해 주세요." stringByAppendingString:detail]];
         [self forgetAccount];
