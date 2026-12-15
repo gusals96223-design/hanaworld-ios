@@ -1,147 +1,100 @@
 diff --git a/Sources/DDISession.swift b/Sources/DDISession.swift
-index 60a7c1c..bb865a2 100644
+index 60a7c1c..c974bef 100644
 --- a/Sources/DDISession.swift
 +++ b/Sources/DDISession.swift
-@@ -216,6 +216,9 @@ final class DDISession {
- 
-         var tunnel = Tunnel()
-         do {
-+            if StikJIT.hanaForceLockdown {
-+                throw StikJITError.device(code: -1, subCode: 0, message: "failed to create RSD tunnel: forced lockdown test")
-+            }
-             try IdeviceFFI.check("failed to create RSD tunnel") {
-                 "StikJIT".withCString { hostname in
-                     withUnsafePointer(to: &address) { pointer in
-@@ -230,7 +233,10 @@ final class DDISession {
-             }
-         } catch {
-             tunnel.free()
--            throw error
-+            // hana: 원격 짝이 끊으면 잠금 서비스 길로(HanaLockdownTunnel).
-+            let alt = try HanaLockdownTunnel.fallback(after: error, pairingFilePath: pairingFilePath,
-+                                                      deviceAddress: configuration.deviceAddress)
-+            return Tunnel(adapter: alt.adapter, handshake: alt.handshake)
+@@ -19,6 +19,7 @@ final class DDISession {
+         var adapter: OpaquePointer?
+         var handshake: OpaquePointer?
+         func free() {
++            if HanaTunnel.isHeld(adapter) { return } // hana: JIT 한 번 동안 같이 쓰는 터널은 HanaTunnel 이 닫는다
+             if let handshake { rsd_handshake_free(handshake) }
+             if let adapter { adapter_free(adapter) }
          }
-         guard tunnel.adapter != nil, tunnel.handshake != nil else {
+@@ -204,6 +205,7 @@ final class DDISession {
+     }
+ 
+     private func makeTunnel() throws -> Tunnel {
++        if let held = HanaTunnel.reuse() { return Tunnel(adapter: held.adapter, handshake: held.handshake) }
+         let pairing = try openPairingFile()
+         defer { rp_pairing_file_free(pairing) }
+ 
+@@ -236,6 +238,7 @@ final class DDISession {
              tunnel.free()
-diff --git a/Sources/HanaLockdownTunnel.swift b/Sources/HanaLockdownTunnel.swift
+             throw StikJITError.device(code: -1, subCode: 0, message: "RSD tunnel was created without valid handles")
+         }
++        HanaTunnel.keep(adapter: tunnel.adapter, handshake: tunnel.handshake)
+         return tunnel
+     }
+ }
+diff --git a/Sources/HanaTunnel.swift b/Sources/HanaTunnel.swift
 new file mode 100644
-index 0000000..783d361
+index 0000000..e8fa29d
 --- /dev/null
-+++ b/Sources/HanaLockdownTunnel.swift
-@@ -0,0 +1,86 @@
++++ b/Sources/HanaTunnel.swift
+@@ -0,0 +1,35 @@
 +import Foundation
 +@_implementationOnly import idevice
 +
-+// hana: 원격 짝(49152)이 연결을 받자마자 끊는 폰이 있다(12-15 iOS 27.2.1 실사용자, ConnectionReset·early eof).
-+// 그때 잠금 서비스(62078) → CoreDeviceProxy 로 같은 RSD 터널을 연다. 원격 짝 데몬을 거치지 않는다.
-+// 같은 연결 파일 안의 잠금 짝 기록(HostCertificate 등)을 쓴다. 12-15 사장님 폰에서 debugproxy·이미지 서비스까지 확인.
-+extension StikJIT {
-+    /// 시험용: 원격 짝 길을 건너뛰고 잠금 서비스 길만 쓴다(원격 짝이 되는 폰에서 대체 길 확인).
-+    public static var hanaForceLockdown = false
-+    /// 마지막 JIT 이 잠금 서비스 길로 열렸는지(도우미가 결과 글에 적는다).
-+    public static var hanaUsedLockdown = false
-+}
++// hana: JIT 한 번(DDI 확인 → JIT 붙이기) 동안 원격 짝 터널 하나를 같이 쓴다.
++// 원작은 단계마다 터널을 새로 열어 1~2초 안에 짝 확인이 2~4번 몰렸고, 실패하면 그만큼 더 몰렸다(12-15 iOS 27.2.1 ConnectionReset).
++// 잘 되는 '앱 받기'(HanaRefresh deliver)는 터널 하나로 끝낸다. 도우미 큐 하나에서만 부르므로 잠금은 두지 않는다.
++enum HanaTunnel {
++    private static var sharing = false
++    private static var held: (adapter: OpaquePointer, handshake: OpaquePointer)?
 +
-+enum HanaLockdownTunnel {
-+    static func make(pairingFilePath: String, deviceAddress: String) throws -> (adapter: OpaquePointer, handshake: OpaquePointer) {
-+        var pairing: OpaquePointer?
-+        try IdeviceFFI.check("failed to read lockdown pairing") {
-+            pairingFilePath.withCString { idevice_pairing_file_read($0, &pairing) }
-+        }
-+        guard let pairing else { throw StikJITError.pairingFile("lockdown pairing unreadable") }
-+
-+        var address = sockaddr_in()
-+        address.sin_family = sa_family_t(AF_INET)
-+        address.sin_port = UInt16(62078).bigEndian
-+        guard deviceAddress.withCString({ inet_pton(AF_INET, $0, &address.sin_addr) }) == 1 else {
-+            idevice_pairing_file_free(pairing)
-+            throw StikJITError.device(code: -1, subCode: 0, message: "Failed to parse device IP address")
-+        }
-+
-+        // pairing 은 여기서 넘어간다(이후 풀지 않는다).
-+        var provider: OpaquePointer?
-+        try IdeviceFFI.check("failed to create lockdown provider") {
-+            "StikJIT".withCString { label in
-+                withUnsafePointer(to: &address) { pointer in
-+                    pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-+                        idevice_tcp_provider_new($0, pairing, label, &provider)
-+                    }
-+                }
-+            }
-+        }
-+        guard let provider else { throw StikJITError.device(code: -1, subCode: 0, message: "lockdown provider missing") }
-+        defer { idevice_provider_free(provider) }
-+
-+        var proxy: OpaquePointer?
-+        try IdeviceFFI.check("failed to connect CoreDeviceProxy") { core_device_proxy_connect(provider, &proxy) }
-+        guard let proxy else { throw StikJITError.device(code: -1, subCode: 0, message: "CoreDeviceProxy missing") }
-+
-+        var rsdPort: UInt16 = 0
-+        do {
-+            try IdeviceFFI.check("failed to read CoreDeviceProxy RSD port") { core_device_proxy_get_server_rsd_port(proxy, &rsdPort) }
-+        } catch {
-+            core_device_proxy_free(proxy)
-+            throw error
-+        }
-+
-+        // proxy 는 여기서 adapter 로 넘어간다.
-+        var adapter: OpaquePointer?
-+        try IdeviceFFI.check("failed to create CoreDeviceProxy adapter") { core_device_proxy_create_tcp_adapter(proxy, &adapter) }
-+        guard let adapter else { throw StikJITError.device(code: -1, subCode: 0, message: "CoreDeviceProxy adapter missing") }
-+
-+        do {
-+            var stream: OpaquePointer?
-+            try IdeviceFFI.check("failed to connect RSD over CoreDeviceProxy") { adapter_connect(adapter, rsdPort, &stream) }
-+            var handshake: OpaquePointer?
-+            try IdeviceFFI.check("failed RSD handshake over CoreDeviceProxy") { rsd_handshake_new(stream, &handshake) }
-+            guard let handshake else { throw StikJITError.device(code: -1, subCode: 0, message: "RSD handshake missing") }
-+            return (adapter, handshake)
-+        } catch {
-+            adapter_free(adapter)
-+            throw error
-+        }
++    static func shared<T>(_ body: () throws -> T) rethrows -> T {
++        sharing = true
++        defer { sharing = false; drop() }
++        return try body()
 +    }
 +
-+    /// 원격 짝 길이 실패한 뒤 부른다. 둘 다 실패하면 두 오류를 함께 돌려준다(원래 글이 앞이라 도우미의 포트 넘기기 판정이 그대로 간다).
-+    static func fallback(after error: Error, pairingFilePath: String, deviceAddress: String) throws -> (adapter: OpaquePointer, handshake: OpaquePointer) {
-+        do {
-+            let tunnel = try make(pairingFilePath: pairingFilePath, deviceAddress: deviceAddress)
-+            StikJIT.hanaUsedLockdown = true
-+            NSLog("[HanaJIT] lockdown tunnel ok after: %@", error.localizedDescription)
-+            return tunnel
-+        } catch let second {
-+            throw StikJITError.device(code: -1, subCode: 0,
-+                                      message: "\(error.localizedDescription) | 62078: \(second.localizedDescription)")
-+        }
++    static func reuse() -> (adapter: OpaquePointer, handshake: OpaquePointer)? { held }
++
++    static func keep(adapter: OpaquePointer?, handshake: OpaquePointer?) {
++        guard sharing, held == nil, let adapter, let handshake else { return }
++        held = (adapter, handshake)
++    }
++
++    static func isHeld(_ adapter: OpaquePointer?) -> Bool {
++        guard let adapter, let held else { return false }
++        return held.adapter == adapter
++    }
++
++    static func drop() {
++        guard let h = held else { return }
++        held = nil
++        rsd_handshake_free(h.handshake)
++        adapter_free(h.adapter)
 +    }
 +}
 diff --git a/Sources/JITSession.swift b/Sources/JITSession.swift
-index 1b20dcb..40108dd 100644
+index 1b20dcb..01447b7 100644
 --- a/Sources/JITSession.swift
 +++ b/Sources/JITSession.swift
-@@ -88,6 +88,9 @@ final class JITSession {
- 
-         var tunnel = Tunnel()
-         do {
-+            if StikJIT.hanaForceLockdown {
-+                throw StikJITError.device(code: -1, subCode: 0, message: "failed to create RSD tunnel: forced lockdown test")
-+            }
-             try IdeviceFFI.check("failed to create RSD tunnel") {
-                 "StikJIT".withCString { hostname in
-                     withUnsafePointer(to: &address) { pointer in
-@@ -102,7 +105,10 @@ final class JITSession {
-             }
-         } catch {
-             tunnel.free()
--            throw error
-+            // hana: 원격 짝이 끊으면 잠금 서비스 길로(HanaLockdownTunnel).
-+            let alt = try HanaLockdownTunnel.fallback(after: error, pairingFilePath: pairingFilePath,
-+                                                      deviceAddress: configuration.deviceAddress)
-+            return Tunnel(adapter: alt.adapter, handshake: alt.handshake)
+@@ -7,6 +7,7 @@ final class JITSession {
+         var adapter: OpaquePointer?
+         var handshake: OpaquePointer?
+         func free() {
++            if HanaTunnel.isHeld(adapter) { return } // hana: JIT 한 번 동안 같이 쓰는 터널은 HanaTunnel 이 닫는다
+             if let handshake { rsd_handshake_free(handshake) }
+             if let adapter { adapter_free(adapter) }
          }
-         guard tunnel.adapter != nil, tunnel.handshake != nil else {
+@@ -76,6 +77,7 @@ final class JITSession {
+     }
+ 
+     private func makeTunnel() throws -> Tunnel {
++        if let held = HanaTunnel.reuse() { return Tunnel(adapter: held.adapter, handshake: held.handshake) }
+         let pairing = try openPairingFile()
+         defer { rp_pairing_file_free(pairing) }
+ 
+@@ -108,6 +110,7 @@ final class JITSession {
              tunnel.free()
+             throw StikJITError.device(code: -1, subCode: 0, message: "RSD tunnel was created without valid handles")
+         }
++        HanaTunnel.keep(adapter: tunnel.adapter, handshake: tunnel.handshake)
+         return tunnel
+     }
+ 
 diff --git a/Sources/ScriptRunner.swift b/Sources/ScriptRunner.swift
 index e01b8e5..752919f 100644
 --- a/Sources/ScriptRunner.swift
@@ -187,17 +140,40 @@ index e01b8e5..752919f 100644
          }
      }
 diff --git a/Sources/StikJIT.swift b/Sources/StikJIT.swift
-index ddad7b1..49bf4f9 100644
+index ddad7b1..abbc830 100644
 --- a/Sources/StikJIT.swift
 +++ b/Sources/StikJIT.swift
-@@ -148,7 +148,9 @@ public enum StikJIT {
-         let configuration = configuration.resolved()
-         if let reason = EndpointProbe.failureReason(address: configuration.deviceAddress,
-                                                     port: configuration.rsdPort,
--                                                    timeout: configuration.connectionTimeout) {
-+                                                    timeout: configuration.connectionTimeout),
-+           // hana: 원격 짝 자리가 닫혀도 잠금 서비스(62078)가 열리면 HanaLockdownTunnel 로 간다.
-+           EndpointProbe.failureReason(address: configuration.deviceAddress, port: 62078, timeout: 5) != nil {
+@@ -115,6 +115,8 @@ public enum StikJIT {
+                                  forceScript: Bool = false,
+                                  preparationProgress: @escaping (PreparationStage) -> Void = { _ in },
+                                  progress: @escaping (String) -> Void = { _ in }) throws {
++        // hana: 준비(DDI 확인)와 JIT 가 터널 하나를 같이 쓴다. 원래는 1~2초 안에 터널(짝 확인)을 2~4번 열었다.
++        try HanaTunnel.shared { () throws -> Void in
+         let resolvedConfiguration = configuration.resolved()
+         let readiness = prepareDevice(pairingFile: pairingFile,
+                                       paths: ddiPaths,
+@@ -134,6 +136,7 @@ public enum StikJIT {
+                               forceScript: forceScript,
+                               txmPresence: TXMPresence(isPresent: securityState.isTXMPresent),
+                               progress: progress)
++        }
+     }
+ 
+     public static var isTXMPresent: Bool? {
+@@ -151,6 +154,8 @@ public enum StikJIT {
+                                                     timeout: configuration.connectionTimeout) {
              return .unreachable(reason: reason)
          }
++        // hana: 확인용 접속을 끊으면 폰 원격 짝 데몬이 광고를 다시 돌리고 짝 목록을 읽는다(12-15 로그). 바로 붙지 않고 1초 띄운다.
++        Thread.sleep(forTimeInterval: 1)
  
+         do {
+             progress(.checkingDDI)
+@@ -164,6 +169,7 @@ public enum StikJIT {
+                 try session.mountDDI(paths: paths) { fraction in
+                     progress(.mountingDDI(fraction: fraction))
+                 }
++                HanaTunnel.drop() // hana: 새로 올린 DDI 의 서비스는 새 터널의 목록에만 보인다
+                 progress(.verifyingDDI)
+                 guard try session.isMounted() else {
+                     throw StikJITError.ddiNotMounted

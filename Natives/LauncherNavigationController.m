@@ -480,27 +480,21 @@ static NSInteger hanaJITResets; // 휴대폰이 연결을 끊은 횟수(연달�
             return;
         }
         hanaJITDetailAction.enabled = message.length > 0;
-        // RSD 터널을 맺다가 휴대폰이 끊음(ECONNRESET, 12-15 실기기). 유력한 원인: 짝 확인이 거절되면 idevice 가 PIN 없이
-        // 새 짝 맺기로 넘어가고 휴대폰이 끊는다. 그래서 처음 끊기면 짝만 따로 확인해(HanaRefresh checkPairing) 거절이면
-        // 바로 멈춘다. 거절이 아닌데 3번 이어지면 자동 시도를 멈추고 할 일을 보인다.
+        // RSD 터널을 맺다가 휴대폰이 끊음(ECONNRESET, 12-15 iOS 27.2.1 실기기). 도우미가 이미 '앱 받기'처럼 40초 동안 조용히
+        // 다시 붙어 보고 온 결과다. 처음엔 10초 쉬고 한 번 더. 두 번째면 짝만 한 번 확인해(HanaRefresh checkPairing) 거절이면
+        // 연결 정보 문제, 아니면 자동 시도를 멈추고 할 일을 보인다. 예전처럼 첫 끊김마다 짝 확인(최대 30초 반복)을 끼우면 폰에 연결이 더 몰렸다.
         BOOL reset = [message containsString:@"ConnectionReset"] || [message containsString:@"Connection reset"]
             || [message containsString:@"Broken pipe"];
         hanaJITResets = reset ? hanaJITResets + 1 : 0;
-        if (reset && hanaJITResets == 1) {
+        if (reset && hanaJITResets >= 2) {
             hanaJITAlert.message = @"연결 정보를 확인하고 있어요.";
             [HanaRefresh checkPairing:^(NSString *res) {
                 if (isJITEnabled(false)) return;
                 if (res) hanaJITDetail = [NSString stringWithFormat:@"%@\n\n짝 확인: %@", hanaJITDetail, res];
-                if ([res hasPrefix:@"reject"]) {
-                    hanaJITAlert.message = @"이 휴대폰과 맺은 빠른 실행(JIT) 연결 정보가 맞지 않아요.\n\n'자세히'를 눌러 복사한 내용을 운영진에게 보내 주세요.";
-                    hanaJITRetryAction.enabled = YES;
-                    return;
-                }
-                BOOL fine = [res isEqualToString:@"ok"]; // 짝은 맞음: 잠깐 끊긴 것이니 바로 다시
-                hanaJITAlert.message = fine ? @"다시 연결하는 중이에요." : @"휴대폰이 빠른 실행(JIT) 연결을 끊었어요.\n\n잠시 뒤 다시 연결해요.";
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((fine ? 1 : 3) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    if (!isJITEnabled(false)) [weakSelf hanaTryJIT:script];
-                });
+                hanaJITAlert.message = [res hasPrefix:@"reject"]
+                    ? @"이 휴대폰과 맺은 빠른 실행(JIT) 연결 정보가 맞지 않아요.\n\n'자세히'를 눌러 복사한 내용을 운영진에게 보내 주세요."
+                    : @"빠른 실행(JIT) 연결이 자꾸 끊겨요.\n\n1. WireGuard 에서 HanaWorldJIT 를 껐다가 다시 켜 주세요.\n2. '다시 시도'를 눌러 주세요.\n\n그래도 안 되면 '자세히'를 눌러 복사한 내용을 운영진에게 보내 주세요.";
+                hanaJITRetryAction.enabled = YES;
             }];
             return;
         }
@@ -510,11 +504,8 @@ static NSInteger hanaJITResets; // 휴대폰이 연결을 끊은 횟수(연달�
         if ([message containsString:@"10.7.0.1"] || [message containsString:@"Timed out"]) {
             // 10.7.0.1 연결 시간 초과 = 터널이 답하지 않음(12-13·12-14 실기기)
             text = @"빠른 실행(JIT) 연결이 막혔어요.\n\nWireGuard 에서 HanaWorldJIT 가 켜져 있는지 봐 주세요.\n\n저절로 다시 연결해요.";
-        } else if (reset && hanaJITResets >= 3) {
-            stop = YES;
-            text = @"빠른 실행(JIT) 연결이 자꾸 끊겨요.\n\n1. WireGuard 에서 HanaWorldJIT 를 껐다가 다시 켜 주세요.\n2. '다시 시도'를 눌러 주세요.\n\n그래도 안 되면 '자세히'를 눌러 복사한 내용을 운영진에게 보내 주세요.";
         } else if (reset) {
-            wait = 3 * hanaJITResets; // 두 번째는 6초 (첫 번째는 위 짝 확인 뒤)
+            wait = 10; // 첫 끊김: 폰이 옛 연결을 정리할 틈
             text = @"휴대폰이 빠른 실행(JIT) 연결을 끊었어요.\n\n잠시 뒤 다시 연결해요.";
         } else if ([message containsString:@"Pairing file"] || [message containsString:@"페어링 파일"]) {
             stop = YES;

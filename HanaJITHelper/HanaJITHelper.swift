@@ -59,13 +59,16 @@ private enum Work {
                 throw fail(2, "대상 프로세스나 JIT 스크립트가 없어요.")
             }
             // 본앱이 Bonjour 로 찾은 이 폰의 원격 짝 포트(끝은 49152). iOS 27 은 켤 때마다 바뀐다(HanaBuiltInJIT remotePairingPorts).
-            // 연결 단계에서 끊긴 것만 다음 포트로 넘어간다.
             var ports = ((info["ports"] as? [NSNumber]) ?? []).map { $0.uint16Value }
             if !ports.contains(49152) { ports.append(49152) }
-            StikJIT.hanaForceLockdown = (info["forceLockdown"] as? Bool) == true
-            StikJIT.hanaUsedLockdown = false
+            // 잘 되는 '앱 받기'(HanaRefresh deliver)처럼: 연결 단계에서 끊기면 프록시를 켠 채 2초 쉬고 다음 포트로, 40초까지.
+            // 예전엔 한 번 끊기면 본앱으로 돌아가 짝 확인(30초 동안 반복)을 끼워 넣어 폰에 연결이 더 몰렸다(12-15 iOS 27.2.1 ConnectionReset).
+            let deadline = Date().addingTimeInterval(40)
             var lastError: Error?
-            for port in ports {
+            var turn = 0
+            while true {
+                let port = ports[turn % ports.count]
+                turn += 1
                 do {
                     do {
                         try enable(pid, pairingURL, paths, script, port)
@@ -75,15 +78,17 @@ private enum Work {
                               (try? StikJIT.isDDIMounted(pairingFile: pairingURL)) == true else { throw error }
                         try enable(pid, pairingURL, paths, script, port)
                     }
-                    return ["ok": true, "message": StikJIT.hanaUsedLockdown ? "JIT 켜짐(62078)" : "JIT 켜짐(포트 \(port))"]
+                    return ["ok": true, "message": "JIT 켜짐(포트 \(port), \(turn)번째)"]
                 } catch {
                     lastError = error
                     let m = error.localizedDescription
                     guard m.contains("RSD tunnel") || m.contains("Connection reset") || m.contains("Connection refused")
-                            || m.contains("eof") else { break }
+                            || m.contains("eof") || m.contains("Broken pipe"), Date() < deadline else { break }
+                    NSLog("[HanaJIT] try %d failed, again in 2s: %@", turn, m)
+                    Thread.sleep(forTimeInterval: 2)
                 }
             }
-            throw fail(20, "\(lastError?.localizedDescription ?? "?") [ports \(ports.map(String.init).joined(separator: ","))]")
+            throw fail(20, "\(lastError?.localizedDescription ?? "?") [ports \(ports.map(String.init).joined(separator: ",")), tries \(turn)]")
         } catch {
             return ["ok": false, "message": error.localizedDescription]
         }

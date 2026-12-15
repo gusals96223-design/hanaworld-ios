@@ -9,6 +9,7 @@
 #import <net/if.h>
 #import <arpa/inet.h>
 #import <Network/Network.h>
+#import <dns_sd.h>
 
 @interface NSObject (HanaNSExtensionShim)
 + (id)extensionWithIdentifier:(NSString *)identifier error:(NSError **)error;
@@ -44,43 +45,46 @@ static NSMutableArray *runningExtensions; // 요청이 끝날 때까지 NSExtens
 // iOS 27 은 원격 짝 포트를 켤 때마다 새로 고른다(Husk #153 실측 49898↔49152, 12-15 iOS 27.2.1 끊김·재부팅해도 안 됨).
 // 49152 고정이면 우연히 맞는 폰만 된다. 광고된 포트를 모두 모아(같은 Wi-Fi 맥·아이패드 것도 섞이니 루프백 먼저) 차례로 시도한다.
 // Info.plist NSBonjourServices 에 _remotepairing._tcp 가 있어야 보인다.
+// 포트는 접속하지 않고 mDNS 이름 풀기(SRV)로만 읽는다. 예전처럼 접속해서 읽으면 폰 원격 짝 데몬이 '자기 폰에서 온 접속'을
+// 거절하며 광고를 다시 돌려(12-15 로그 Rejecting control channel … local machine, Rolling bonjour advert) 바로 뒤 터널이 끊겼다.
+static void hanaResolved(DNSServiceRef ref, DNSServiceFlags flags, uint32_t ifIndex, DNSServiceErrorType err,
+                         const char *fullname, const char *host, uint16_t portBE, uint16_t txtLen, const unsigned char *txt, void *ctx) {
+    if (err != kDNSServiceErr_NoError || !ctx) return;
+    NSMutableArray *dst = (__bridge NSMutableArray *)ctx; // remotePairingPorts 가 끝날 때까지 살아 있다
+    NSNumber *port = @(ntohs(portBE));
+    if (port.intValue && ![dst containsObject:port]) [dst addObject:port];
+}
+
 + (NSArray<NSNumber *> *)remotePairingPorts {
     dispatch_queue_t q = dispatch_queue_create("world.hana.rp-ports", DISPATCH_QUEUE_SERIAL);
     nw_parameters_t params = nw_parameters_create_secure_tcp(NW_PARAMETERS_DISABLE_PROTOCOL, NW_PARAMETERS_DEFAULT_CONFIGURATION);
     nw_parameters_set_include_peer_to_peer(params, true);
     nw_browser_t browser = nw_browser_create(nw_browse_descriptor_create_bonjour_service("_remotepairing._tcp", "local."), params);
     NSMutableArray<NSNumber *> *loop = [NSMutableArray new], *other = [NSMutableArray new];
-    NSMutableArray *conns = [NSMutableArray new];
+    NSMutableArray<NSValue *> *refs = [NSMutableArray new];
     nw_browser_set_browse_results_changed_handler(browser, ^(nw_browse_result_t old, nw_browse_result_t found, bool batchComplete) {
         if (!found || !(nw_browse_result_get_changes(old, found) & nw_browse_result_change_result_added)) return;
-        __block BOOL isLoop = NO;
+        nw_endpoint_t ep = nw_browse_result_copy_endpoint(found);
+        const char *name = nw_endpoint_get_bonjour_service_name(ep), *type = nw_endpoint_get_bonjour_service_type(ep),
+                   *domain = nw_endpoint_get_bonjour_service_domain(ep);
+        if (!name || !type) return;
         nw_browse_result_enumerate_interfaces(found, ^bool(nw_interface_t iface) {
-            if (strncmp(nw_interface_get_name(iface), "lo", 2) == 0) isLoop = YES;
+            BOOL isLoop = strncmp(nw_interface_get_name(iface), "lo", 2) == 0;
+            DNSServiceRef ref = NULL;
+            if (DNSServiceResolve(&ref, 0, nw_interface_get_index(iface), name, type, domain ?: "local.", hanaResolved,
+                                  (__bridge void *)(isLoop ? loop : other)) != kDNSServiceErr_NoError) return true;
+            DNSServiceSetDispatchQueue(ref, q);
+            [refs addObject:[NSValue valueWithPointer:ref]];
             return true;
         });
-        nw_connection_t c = nw_connection_create(nw_browse_result_copy_endpoint(found), params);
-        [conns addObject:c];
-        nw_connection_set_state_changed_handler(c, ^(nw_connection_state_t state, nw_error_t err) {
-            nw_connection_t conn = c; // 취소되면 Network 가 처리기를 놓아 고리가 풀린다
-            if ((state != nw_connection_state_ready && state != nw_connection_state_waiting)) return;
-            nw_path_t path = nw_connection_copy_current_path(conn);
-            nw_endpoint_t remote = path ? nw_path_copy_effective_remote_endpoint(path) : nil;
-            uint16_t port = (remote && nw_endpoint_get_type(remote) != nw_endpoint_type_bonjour_service) ? nw_endpoint_get_port(remote) : 0;
-            if (!port) return;
-            NSMutableArray *dst = isLoop ? loop : other;
-            if (![dst containsObject:@(port)]) [dst addObject:@(port)];
-            nw_connection_cancel(conn);
-        });
-        nw_connection_set_queue(c, q);
-        nw_connection_start(c);
     });
     nw_browser_set_queue(browser, q);
     nw_browser_start(browser);
     [NSThread sleepForTimeInterval:3];
     __block NSMutableArray<NSNumber *> *out = nil;
-    dispatch_sync(q, ^{
+    dispatch_sync(q, ^{ // 풀기 응답은 모두 q 에서 오므로 여기서 닫으면 뒤늦은 응답이 없다
+        for (NSValue *v in refs) DNSServiceRefDeallocate((DNSServiceRef)v.pointerValue);
         nw_browser_cancel(browser);
-        for (nw_connection_t c in conns) nw_connection_cancel(c);
         out = [loop mutableCopy];
         for (NSNumber *p in other) if (![out containsObject:p]) [out addObject:p];
     });
@@ -139,10 +143,7 @@ static NSMutableArray *runningExtensions; // 요청이 끝날 때까지 NSExtens
         NSArray *ports = self.remotePairingPorts; // 약 3초라 메인 밖에서
         dispatch_async(dispatch_get_main_queue(), ^{
             NSExtensionItem *item = [NSExtensionItem new];
-            // 시험용: 문서 폴더의 hana-jit-lockdown-test 가 있으면 원격 짝 길을 건너뛴다(PC 에서 USB 로 넣고 뺀다).
-            NSString *flag = [self.pairingFilePath.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"hana-jit-lockdown-test"];
-            BOOL force = [NSFileManager.defaultManager fileExistsAtPath:flag];
-            item.userInfo = @{@"pairing": pairing, @"pid": @(pid), @"script": script ?: @"", @"ports": ports, @"forceLockdown": @(force)};
+            item.userInfo = @{@"pairing": pairing, @"pid": @(pid), @"script": script ?: @"", @"ports": ports};
             [ext beginExtensionRequestWithInputItems:@[item] completion:^(NSUUID *uuid) {
                 if (!uuid) finish(NO, @"JIT 도우미가 시작되지 않았어요.");
             }];
