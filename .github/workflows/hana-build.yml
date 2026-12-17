@@ -60,6 +60,8 @@ jobs:
           ls -la build-jit/libhana_refresh.a
 
       - name: Build ipa (slimmed = no bundled JRE, sideload entitlements)
+        env:
+          HANA_LAUNCH_KEY: ${{ secrets.HANA_LAUNCH_KEY }}
         run: |
           export PATH="$(brew --prefix)/opt/make/libexec/gnubin:$PATH"
           ls -d /Applications/Xcode*.app
@@ -69,6 +71,8 @@ jobs:
           # 서버에 보내는 판 번호 = 안드로이드 versionCode 규칙(2026-01-01 00:00 KST 부터 분 + 1000). 1767193200 = 그 시각의 epoch 초
           echo $(( ($(date +%s) - 1767193200) / 60 + 1000 )) > Natives/resources/hana-version.txt
           echo "hana-version $(cat Natives/resources/hana-version.txt)"
+          # 실행표 키(안드로이드 assets/hana/launch-key 와 같은 값, 64자 hex). 저장소 비밀값이 없으면 넣지 않고 앱은 실행표를 건너뛴다. 값은 찍지 않는다.
+          if [ -n "$HANA_LAUNCH_KEY" ]; then printf '%s' "$HANA_LAUNCH_KEY" > Natives/resources/hana-launch-key.txt; fi
           make -j$(sysctl -n hw.ncpu) package PLATFORM=2 SLIMMED=1 BOOTJDK="$JAVA_HOME/bin"
           ls -la artifacts
 

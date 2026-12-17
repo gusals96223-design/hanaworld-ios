@@ -17,3 +17,5 @@ entitlements.codesign.xml
 /build-jit
 /HanaJITHelper/*.xcodeproj
 /HanaRefresh/target
+# 실행표 키 — CI 비밀값에서만 만든다, 커밋 금지
+/Natives/resources/hana-launch-key.txt
