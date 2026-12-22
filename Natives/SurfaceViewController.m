@@ -532,8 +532,9 @@ static CFTimeInterval hanaImePulseAt;
         if (fabs(a.frame.origin.y - b.frame.origin.y) > 1) return a.frame.origin.y < b.frame.origin.y ? NSOrderedAscending : NSOrderedDescending;
         return a.frame.origin.x < b.frame.origin.x ? NSOrderedAscending : NSOrderedDescending;
     }];
-    // 월드맵(map)은 지도 왼쪽 아이콘 줄(GUI 20칸, 자동 배율이라 높이/12 이하) 바로 오른쪽에 선다(안드로이드 HanaControls.columnX 와 같은 규칙)
-    CGFloat gap = 8, total = -gap, x = gap + (map ? self.ctrlView.bounds.size.height / 12 : 0);
+    // 월드맵(map)은 지도 왼쪽 아이콘 줄(GUI 20칸, 자동 배율이라 높이/12 이하) 바로 오른쪽에 선다(안드로이드 HanaControls.columnX 와 같은 규칙).
+    // 단추 판은 화면 옆 여백만큼 이미 안쪽이라 그만큼은 뺀다. 이 자리(여백 + 8 + 48)는 HanaPrepare applyScreen 이 게임에 알려 준다
+    CGFloat gap = 8, total = -gap, x = gap + (map ? MAX(0, self.ctrlView.bounds.size.height / 12 - self.ctrlView.frame.origin.x) : 0);
     for (UIView *view in shown) total += view.frame.size.height + gap;
     CGFloat y = MAX(gap, (self.ctrlView.bounds.size.height - total) / 2);
     for (UIView *view in shown) {

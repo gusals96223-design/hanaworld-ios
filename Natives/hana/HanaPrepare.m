@@ -315,6 +315,9 @@ static void applyScreen(NSString *game) {
     NSMutableArray *parts = [[[args componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet]
         filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]] mutableCopy];
     [parts addObject:[NSString stringWithFormat:@"-Dhanaworld.mobile=true -Dhanaworld.mobile.device=FOLD6 -Dhanaworld.mobile.dppx=%@ -Dhanaworld.dpPx=%@", dpPx, dpPx]];
+    // 창이 열리면 앱 단추가 왼쪽 옆 여백(노치 · 다이내믹 아일랜드) 안쪽 8 에 48 폭으로 선다(hanaArrangeMenuColumn) — 게임이 그만큼 창을 비키게 오른쪽 끝 + 틈 3 을 알려 준다
+    CGFloat inset = UIEdgeInsetsFromString(getPrefObject(@"control.control_safe_area") ?: @"").left;
+    [parts addObject:[NSString stringWithFormat:@"-Dhanaworld.mobile.rail=%.0f", ceil((inset + 8 + 48 + 3) * dpPx.doubleValue)]];
     if (split) [parts addObject:[NSString stringWithFormat:@"-Dhanaworld.mobile.worldScale=%.2f", kDeviceRes / 100.0]];
     setPrefObject(@"java.java_args", [parts componentsJoinedByString:@" "]);
 }
