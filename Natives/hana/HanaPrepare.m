@@ -703,12 +703,12 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
             NSLog(@"[Hana] GitHub 모드팩 목록 못 씀 → 8163 으로: %@", e.reason);
         }
         if (mirrored) {
-            // 전환 3-2 전까지 관문 기록이 8163 에서만 남아, 8163 이 3초 안에 답하면 접속 인증만 남긴다. 실패해도 게임은 켠다.
+            // 전환 3-2 전까지 관문 기록이 8163 에서만 남아 접속 인증만 남긴다. 3초는 느린 망에서 놓쳐 관문에서 튕김 → 안드로이드처럼 15초. 실패해도 게임은 켠다.
             if (!ticket) {
                 progress(@"하나월드 접속 인증 중", 0.82f);
                 // 8163 이 Mojang 확인이 늦으면 503 을 준다(12-23 01:28). 그냥 켜면 관문에서 튕기니 한 번 더 한다
                 for (int attempt = 1; attempt <= 2; attempt++) {
-                    @try { authorize(3); break; }
+                    @try { authorize(15); break; }
                     @catch (NSException *e) { NSLog(@"[Hana] 8163 접속 인증 못 함 %d번째(게임은 켬): %@", attempt, e.reason); }
                     if (!answered) break;
                     if (attempt == 1) [NSThread sleepForTimeInterval:2];
