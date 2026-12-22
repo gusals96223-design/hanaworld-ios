@@ -148,7 +148,7 @@ static NSData *fetch(NSMutableURLRequest *r, NSUInteger max, NSHTTPURLResponse *
     // 아예 닿지 않은 실패만 HanaUnreachable(→ 깔린 모드팩으로 켤 수 있음). 서명·거절 오류는 여기 안 든다(안드로이드 HanaProtocol.unreachable).
     NSInteger code = [error.domain isEqualToString:NSURLErrorDomain] ? error.code : 0;
     if (code == NSURLErrorCannotConnectToHost || code == NSURLErrorTimedOut || code == NSURLErrorCannotFindHost
-        || code == NSURLErrorDNSLookupFailed || code == NSURLErrorNotConnectedToInternet)
+        || code == NSURLErrorDNSLookupFailed || code == NSURLErrorNotConnectedToInternet || code == NSURLErrorNetworkConnectionLost)
         @throw [NSException exceptionWithName:@"HanaUnreachable" reason:@"하나월드 서버에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요." userInfo:nil];
     if (error || ![response isKindOfClass:NSHTTPURLResponse.class]) HANA_FAIL(@"하나월드 서버에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.");
     checkStatus(((NSHTTPURLResponse *)response).statusCode);
