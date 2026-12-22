@@ -663,10 +663,12 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
         NSDictionary *saved = readJSON(ticketPath);
         NSString *ticket = [saved[@"key"] isEqual:ticketKey] && [saved[@"expires"] doubleValue] > (NSDate.date.timeIntervalSince1970 + 60) * 1000 ? saved[@"ticket"] : nil;
         // 8163 접속 인증(nonce → Mojang join → auth). 관문이 열려 있으면 nil. wait = nonce 를 기다릴 초.
+        __block BOOL answered = NO;   // 8163 이 살아 있는지(닿지 않으면 다시 해도 같다)
         NSString *(^authorize)(NSTimeInterval) = ^NSString *(NSTimeInterval wait) {
             NSMutableURLRequest *ask = request([kPatch stringByAppendingString:@"nonce"], nil);
             ask.timeoutInterval = wait;
             NSDictionary *nonce = fetchJSONWith(ask);
+            answered = YES;
             if ([nonce[@"gate"] isEqual:@"open"]) return (NSString *)nil;
             NSString *n = nonce[@"nonce"];
             if (!isHex(n, 40)) HANA_FAIL(@"서버 인증 응답 형식이 달라요.");
@@ -703,8 +705,14 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
         if (mirrored) {
             // 전환 3-2 전까지 관문 기록이 8163 에서만 남아, 8163 이 3초 안에 답하면 접속 인증만 남긴다. 실패해도 게임은 켠다.
             if (!ticket) {
-                @try { progress(@"하나월드 접속 인증 중", 0.82f); authorize(3); }
-                @catch (NSException *e) { NSLog(@"[Hana] 8163 접속 인증 못 함(게임은 켬): %@", e.reason); }
+                progress(@"하나월드 접속 인증 중", 0.82f);
+                // 8163 이 Mojang 확인이 늦으면 503 을 준다(12-23 01:28). 그냥 켜면 관문에서 튕기니 한 번 더 한다
+                for (int attempt = 1; attempt <= 2; attempt++) {
+                    @try { authorize(3); break; }
+                    @catch (NSException *e) { NSLog(@"[Hana] 8163 접속 인증 못 함 %d번째(게임은 켬): %@", attempt, e.reason); }
+                    if (!answered) break;
+                    if (attempt == 1) [NSThread sleepForTimeInterval:2];
+                }
             }
         } else {
             @try {
