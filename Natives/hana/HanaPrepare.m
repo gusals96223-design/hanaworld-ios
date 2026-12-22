@@ -612,13 +612,15 @@ static void syncPack(NSString *game, NSData *body, long long issued, BOOL fresh,
         }
         if (rename(from.fileSystemRepresentation, dest.fileSystemRepresentation) != 0) HANA_FAIL(@"모드팩 파일을 넣지 못했어요. 휴대폰 저장 공간을 확인해 주세요.");
     }
-    // 서버 목록에 없는 모드(옛 판·직접 넣은 것·휴대폰 제외 모드)는 지우지 않고 옆 폴더로 옮긴다.
+    // 서버 목록에 없는 모드: 앱이 받았던 옛 판은 지우고(안드로이드와 같음, 옆 폴더에 판마다 쌓이던 것), 유저가 직접 넣은 것은 옆 폴더로 옮긴다.
+    NSSet *ours = [NSSet setWithArray:[priorFiles isKindOfClass:NSArray.class] ? priorFiles : @[]];
     NSString *modsDir = [game stringByAppendingPathComponent:@"mods"];
     NSString *aside = [game stringByAppendingPathComponent:@"hana/removed-mods"];
     for (NSString *jar in [fm contentsOfDirectoryAtPath:modsDir error:nil]) {
         if (![jar.lowercaseString hasSuffix:@".jar"] || [paths containsObject:[@"/mods/" stringByAppendingString:jar]]) continue;
         NSString *from = [modsDir stringByAppendingPathComponent:jar];
         if (fileSize(from) < 0) continue;
+        if ([ours containsObject:[@"/mods/" stringByAppendingString:jar]]) { [fm removeItemAtPath:from error:nil]; continue; }
         ensureDir(aside);
         [fm removeItemAtPath:[aside stringByAppendingPathComponent:jar] error:nil];
         [fm moveItemAtPath:from toPath:[aside stringByAppendingPathComponent:jar] error:nil];
