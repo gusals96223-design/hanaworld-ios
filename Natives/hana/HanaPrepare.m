@@ -43,6 +43,10 @@ static NSArray<NSString *> *skipList(void) {
 #define HANA_FAIL(msg) @throw [NSException exceptionWithName:@"Hana" reason:(msg) userInfo:nil]
 #define HANA_REJECTED() @throw [NSException exceptionWithName:@"HanaRejected" reason:@"서버 인증이 거절됐어요. 계정을 다시 로그인한 뒤 시도해 주세요." userInfo:nil]
 
+static void noSpace(long long missing) {
+    @throw [NSException exceptionWithName:@"HanaNoSpace" reason:[NSString stringWithFormat:@"휴대폰 저장 공간이 모자라요. %lldMB 이상 비운 뒤 다시 눌러 주세요.", MAX(missing >> 20, 1)] userInfo:nil];
+}
+
 #pragma mark 도우미
 
 static NSString *hexOf(const unsigned char *bytes, size_t length) {
@@ -165,9 +169,9 @@ static NSDictionary *fetchJSON(NSString *url) { return fetchJSONWith(request(url
 @property(nonatomic) long long done, limit;
 @property(nonatomic) NSInteger status;
 @property(nonatomic) NSError *error;
-@property(nonatomic) BOOL tooBig;
+@property(nonatomic) BOOL tooBig, full, stopped;
 @property(nonatomic) dispatch_semaphore_t finished;
-@property(nonatomic, copy) void (^tick)(long long bytes);
+@property(nonatomic, copy) BOOL (^tick)(long long bytes);   // NO = 다른 파일이 실패했으니 그만
 @end
 @implementation HanaDownload
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveResponse:(NSURLResponse *)response completionHandler:(void (^)(NSURLSessionResponseDisposition))handler {
@@ -179,8 +183,9 @@ static NSDictionary *fetchJSON(NSString *url) { return fetchJSONWith(request(url
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
     self.done += data.length;
     if (self.done > self.limit) { self.tooBig = YES; [task cancel]; return; }
-    [self.out writeData:data];
-    if (self.tick) self.tick(self.done);
+    // writeData: 는 저장 공간이 차면 예외를 던져 앱이 꺼진다
+    if (![self.out writeData:data error:nil]) { self.full = YES; [task cancel]; return; }
+    if (!self.tick(self.done)) { self.stopped = YES; [task cancel]; }
 }
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
     self.error = error;
@@ -188,7 +193,7 @@ static NSDictionary *fetchJSON(NSString *url) { return fetchJSONWith(request(url
 }
 @end
 
-static void download(NSString *url, NSString *ticket, NSString *dest, long long limit, void (^tick)(long long)) {
+static void download(NSString *url, NSString *ticket, NSString *dest, long long limit, BOOL (^tick)(long long)) {
     for (int attempt = 1; ; attempt++) {
         long long have = MAX(fileSize(dest), 0);
         if (have >= limit) { [NSFileManager.defaultManager removeItemAtPath:dest error:nil]; have = 0; }   // 검사에서 떨어진 파일은 처음부터
@@ -200,12 +205,14 @@ static void download(NSString *url, NSString *ticket, NSString *dest, long long 
         d.out = [NSFileHandle fileHandleForWritingAtPath:dest];
         if (!d.out) HANA_FAIL(@"받을 파일을 만들지 못했어요. 휴대폰 저장 공간을 확인해 주세요.");
         d.done = have; d.limit = limit; d.tick = tick; d.finished = dispatch_semaphore_create(0);
-        if (tick) tick(have);
+        if (!tick(have)) { [d.out closeFile]; HANA_FAIL(@"받기를 멈췄어요."); }
         NSURLSession *session = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration delegate:d delegateQueue:nil];
         [[session dataTaskWithRequest:r] resume];
         dispatch_semaphore_wait(d.finished, DISPATCH_TIME_FOREVER);
         [session finishTasksAndInvalidate];
         [d.out closeFile];
+        if (d.stopped) HANA_FAIL(@"받기를 멈췄어요.");
+        if (d.full) noSpace(limit - fileSize(dest));
         if (d.status == 401 || d.status == 403) HANA_REJECTED();
         if (d.status == 404) HANA_FAIL(@"서버에 모드팩 파일이 없어요. 잠시 후 다시 시도해 주세요.");
         if (d.status == 416) [NSFileManager.defaultManager removeItemAtPath:dest error:nil];
@@ -329,7 +336,7 @@ static void stendhalSymbolsOff(NSString *game) {
 
 // 지난 게임이 자원 읽기 오류(메모리 부족 등)로 리소스팩을 전부 뺐으면 다시 켠다(안드로이드 HanaHudDefaults.packsWiped). BGM 팩이 영영 꺼지던 문제.
 static void restoreWipedPacks(NSString *game) {
-    NSData *log = [NSData dataWithContentsOfFile:[game stringByAppendingPathComponent:@"logs/latest.log"]];
+    NSData *log = [NSData dataWithContentsOfFile:[game stringByAppendingPathComponent:@"logs/latest.log"] options:NSDataReadingMappedIfSafe error:nil];   // 수십 MB 일 수 있어 메모리에 다 올리지 않는다
     NSData *mark = [@"Caught error loading resourcepacks, removing all selected resourcepacks" dataUsingEncoding:NSUTF8StringEncoding];
     if (!log || [log rangeOfData:mark options:0 range:NSMakeRange(0, log.length)].location == NSNotFound) return;
     NSString *path = [game stringByAppendingPathComponent:@"options.txt"];
@@ -467,6 +474,9 @@ static void installControls(void) {
         // 앱 시작 때 불려서 예외를 던지는 ensureDir·writeText 는 안 쓴다(못 넣으면 원판 배치로 그냥 켜짐)
         NSFileManager *fm = NSFileManager.defaultManager;
         [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        // 유저가 편집해 둔 배치면 옆에 남긴다(조작 편집 화면에서 다시 고를 수 있다)
+        NSData *mine = [NSData dataWithContentsOfFile:to];
+        if (mine && ![sha256Hex(mine) isEqualToString:readText(stampPath) ?: @""]) [mine writeToFile:[dir stringByAppendingPathComponent:@"hana-before-update.json"] atomically:YES];
         [fm removeItemAtPath:to error:nil];
         if ([fm copyItemAtPath:from toPath:to error:nil])
             [stamp writeToFile:stampPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
@@ -491,6 +501,50 @@ void HanaSeedProfile(void) {
     profiles.profiles[kProfileName] = @{@"name": kProfileName, @"lastVersionId": HanaVersionId}.mutableCopy;
     profiles.profileDict[@"selectedProfile"] = (id)kProfileName;
     [profiles save];
+}
+
+// 넷씩 동시에 받는다(12-22). 작은 파일 100여 개를 하나씩 받으면 연결을 새로 맺는 시간이 대부분이었다. 안드로이드 HanaFetch 와 같은 규칙:
+// 하나가 실패하면 나머지를 멈추고, 다 멈춘 뒤에 첫 실패를 던진다. 예외는 블록 밖으로 못 나가서 담아 둔다.
+static void fetchAll(NSArray<NSDictionary *> *files, NSString *stage, NSString *filesBase, NSString *ticket, void (^progress)(NSString *text, float fraction)) {
+    long long all = 0;
+    for (NSDictionary *entry in files) all += [entry[@"size"] longLongValue];
+    NSOperationQueue *queue = [NSOperationQueue new];
+    queue.maxConcurrentOperationCount = 4;
+    NSLock *lock = [NSLock new];
+    __block NSException *failure = nil;
+    __block long long got = 0, shownMB = -1;
+    __block NSUInteger ready = 0;
+    for (NSDictionary *entry in files) {
+        [queue addOperationWithBlock:^{
+            __block long long mine = 0;
+            BOOL (^tick)(long long) = ^BOOL(long long bytes) {
+                [lock lock];
+                got += bytes - mine; mine = bytes;
+                BOOL go = failure == nil, show = go && (got >> 20) != shownMB;
+                if (show) shownMB = got >> 20;
+                NSString *text = show ? [NSString stringWithFormat:@"모드팩 준비 %lu/%lu · %lld/%lld MB", (unsigned long)ready, (unsigned long)files.count, shownMB, all >> 20] : nil;
+                float fraction = 0.05f + (all ? 0.75f * got / all : 0);
+                [lock unlock];
+                if (text) progress(text, fraction);
+                return go;
+            };
+            @try {
+                NSString *temp = [stage stringByAppendingPathComponent:entry[@"sha1"]];
+                if (!tick(0)) return;
+                if (!matches(temp, entry)) download([filesBase stringByAppendingString:entry[@"sha1"]], ticket, temp, [entry[@"size"] longLongValue], tick);
+                if (!matches(temp, entry)) {
+                    [NSFileManager.defaultManager removeItemAtPath:temp error:nil];
+                    HANA_FAIL(([NSString stringWithFormat:@"받은 파일 검사에 실패했어요: %@", [entry[@"file"] lastPathComponent]]));
+                }
+                [lock lock]; ready++; [lock unlock];
+                tick(fileSize(temp));
+            } @catch (NSException *e) {
+                [lock lock]; if (!failure) failure = e; [lock unlock];
+            }
+        }];
+    }
+    [queue waitUntilAllOperationsAreFinished];
+    if (failure) @throw failure;
 }
 
 // 서명 확인을 마친 목록(body)대로 모드팩을 맞춘다. 다 받고 sha1 검사가 끝난 뒤에만 지금 파일을 바꾼다.
@@ -534,35 +588,30 @@ static void syncPack(NSString *game, NSData *body, long long issued, BOOL fresh,
         if (matches(dest, entry)) continue;
         total += size; [changed addObject:entry];
     }
-    __block long long done = 0;
-    for (NSUInteger i = 0; i < changed.count; i++) {
-        NSDictionary *entry = changed[i];
-        NSString *temp = [stage stringByAppendingPathComponent:entry[@"sha1"]];
-        NSString *head = [NSString stringWithFormat:@"모드팩 준비 %lu/%lu · ", (unsigned long)i + 1, (unsigned long)changed.count];
-        long long base = done; __block long long shownMB = -1;
-        void (^tick)(long long) = ^(long long bytes) {
-            long long mb = (base + bytes) >> 20;
-            if (mb == shownMB) return;
-            shownMB = mb;
-            progress([NSString stringWithFormat:@"%@%lld/%lld MB", head, mb, total >> 20], 0.05f + (total ? 0.75f * (base + bytes) / total : 0));
-        };
-        if (!matches(temp, entry)) download([filesBase stringByAppendingString:entry[@"sha1"]], ticket, temp, [entry[@"size"] longLongValue], tick);
-        if (!matches(temp, entry)) {
-            [NSFileManager.defaultManager removeItemAtPath:temp error:nil];
-            HANA_FAIL(([NSString stringWithFormat:@"받은 파일 검사에 실패했어요: %@", [entry[@"file"] lastPathComponent]]));
-        }
-        done += fileSize(temp);
-    }
+    // 같은 내용을 여러 경로에 까는 파일이 있어 내용(sha1)마다 한 번만 받는다.
+    NSMutableDictionary<NSString *, NSDictionary *> *files = [NSMutableDictionary dictionary];
+    for (NSDictionary *entry in changed) files[entry[@"sha1"]] = entry;
+    long long need = total;   // 여러 경로에 한 번 더 복사할 몫 포함, 받다 만 것은 뺀다
+    for (NSString *sha in files) need -= MIN(MAX(fileSize([stage stringByAppendingPathComponent:sha]), 0), [files[sha][@"size"] longLongValue]);
+    NSNumber *room = [[NSURL fileURLWithPath:game] resourceValuesForKeys:@[NSURLVolumeAvailableCapacityForImportantUsageKey] error:nil][NSURLVolumeAvailableCapacityForImportantUsageKey];
+    long long spare = 64LL << 20;
+    if (need > 0 && room.longLongValue > 0 && need + spare > room.longLongValue) noSpace(need + spare - room.longLongValue);   // 0 = 못 읽음
+    fetchAll(files.allValues, stage, filesBase, ticket, progress);
     // 모두 받고 검사한 뒤에만 적용한다(중간에 끊기면 지금 파일 유지).
     progress(@"검사한 모드팩 적용 중", 0.82f);
     NSFileManager *fm = NSFileManager.defaultManager;
     for (NSDictionary *entry in changed) {
-        NSString *dest = inside(game, entry[@"file"]);
+        NSString *dest = inside(game, entry[@"file"]), *from = [stage stringByAppendingPathComponent:entry[@"sha1"]];
         ensureDir(dest.stringByDeletingLastPathComponent);
-        [fm removeItemAtPath:dest error:nil];
-        if (![fm copyItemAtPath:[stage stringByAppendingPathComponent:entry[@"sha1"]] toPath:dest error:nil]) HANA_FAIL(@"모드팩 파일을 넣지 못했어요. 휴대폰 저장 공간을 확인해 주세요.");
+        // 마지막 경로는 옮겨서 공간을 두 배로 쓰지 않는다. rename 은 한 번에 바꿔서 옛 파일을 지운 채로 끊기는 일이 없다.
+        if (files[entry[@"sha1"]] != entry) {
+            NSString *copy = [from stringByAppendingString:@".copy"];
+            [fm removeItemAtPath:copy error:nil];
+            if (![fm copyItemAtPath:from toPath:copy error:nil]) HANA_FAIL(@"모드팩 파일을 넣지 못했어요. 휴대폰 저장 공간을 확인해 주세요.");
+            from = copy;
+        }
+        if (rename(from.fileSystemRepresentation, dest.fileSystemRepresentation) != 0) HANA_FAIL(@"모드팩 파일을 넣지 못했어요. 휴대폰 저장 공간을 확인해 주세요.");
     }
-    for (NSDictionary *entry in changed) [fm removeItemAtPath:[stage stringByAppendingPathComponent:entry[@"sha1"]] error:nil];
     // 서버 목록에 없는 모드(옛 판·직접 넣은 것·휴대폰 제외 모드)는 지우지 않고 옆 폴더로 옮긴다.
     NSString *modsDir = [game stringByAppendingPathComponent:@"mods"];
     NSString *aside = [game stringByAppendingPathComponent:@"hana/removed-mods"];
@@ -607,7 +656,7 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
         NSString *ticketPath = [NSString stringWithFormat:@"%s/hana-ticket.json", getenv("AME_HOME")];
         NSString *ticketKey = [NSString stringWithFormat:@"%@@%@", uuid, clientVersion()];
         NSDictionary *saved = readJSON(ticketPath);
-        NSString *ticket = [saved[@"key"] isEqual:ticketKey] && [saved[@"expires"] doubleValue] > NSDate.date.timeIntervalSince1970 * 1000 ? saved[@"ticket"] : nil;
+        NSString *ticket = [saved[@"key"] isEqual:ticketKey] && [saved[@"expires"] doubleValue] > (NSDate.date.timeIntervalSince1970 + 60) * 1000 ? saved[@"ticket"] : nil;
         // 8163 접속 인증(nonce → Mojang join → auth). 관문이 열려 있으면 nil. wait = nonce 를 기다릴 초.
         NSString *(^authorize)(NSTimeInterval) = ^NSString *(NSTimeInterval wait) {
             NSMutableURLRequest *ask = request([kPatch stringByAppendingString:@"nonce"], nil);
@@ -634,7 +683,7 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
 
         // 1) GitHub 릴리스 목록(PC 7.5.0·안드로이드와 같은 자산). 서명·되돌림·빠짐 검사는 8163 과 같고, 하나라도 안 되면 8163 으로.
         progress(@"모드팩 목록 확인 중", 0.02f);
-        BOOL mirrored = NO;
+        BOOL mirrored = NO, oldPack = NO;
         @try {
             NSData *mirror = fetch(request([kMirrorIndex stringByAppendingString:@"manifest.json"], nil), 16 << 20, nil);
             NSDictionary *sig = parseSig(fetch(request([kMirrorIndex stringByAppendingString:@"manifest.json.sig"], nil), 8192, nil));
@@ -643,6 +692,7 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
             syncPack(game, mirror, issued, NO, kMirrorFiles, nil, progress);
             mirrored = YES;
         } @catch (NSException *e) {
+            if ([e.name isEqualToString:@"HanaNoSpace"]) @throw;   // 다른 서버로 받아도 같다
             NSLog(@"[Hana] GitHub 모드팩 목록 못 씀 → 8163 으로: %@", e.reason);
         }
         if (mirrored) {
@@ -674,6 +724,7 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
             } @catch (NSException *e) {
                 if (![e.name isEqualToString:@"HanaUnreachable"] || fileSize([game stringByAppendingPathComponent:@"hana/mobile-state.json"]) < 0) @throw;
                 NSLog(@"[Hana] GitHub · 8163 둘 다 닿지 않음 → 깔린 모드팩으로 켬: %@", e.reason);
+                oldPack = YES;
             }
         }
 
@@ -698,7 +749,7 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
         writeText(setupPath, jsonText(setup));
         seedServers(game);
         writeLaunchTicket(game, uuid);   // 서버 hana-launch 가 켜지면 쓰인다(지금 mode=off 라 있어도 무시됨)
-        progress(@"게임 실행 준비 완료", 1);
+        progress(oldPack ? @"새 게임 파일이 있는지 확인하지 못해 전에 받은 파일로 시작해요" : @"게임 실행 준비 완료", 1);
         return nil;
     } @catch (NSException *e) {
         if ([e.name hasPrefix:@"Hana"]) return e.reason;

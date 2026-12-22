@@ -1,4 +1,5 @@
 #import "HanaHome.h"
+#import "HanaPrepare.h"
 #import "HanaRefresh.h"
 #import "AccountListViewController.h"
 #import "LauncherMenuViewController.h"
@@ -238,7 +239,7 @@ static UILabel *label(CGFloat size, BOOL bold, UIColor *color) {
     [self render];
     __weak HanaHomeView *weakSelf = self;
     self.timer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
-        if (!weakSelf) [t invalidate]; else [weakSelf render];
+        if (!weakSelf) [t invalidate]; else if (weakSelf.window) [weakSelf render];   // 게임 화면일 땐 쉰다
     }];
     return self;
 }
@@ -295,7 +296,7 @@ static UILabel *label(CGFloat size, BOOL bold, UIColor *color) {
         title = @"▶  게임 시작";
         // 마인크래프트 본체 jar 가 있으면 이미 한 번 받은 기기(안드로이드는 PREF_READY 로 같은 판단)
         BOOL ready = [NSFileManager.defaultManager fileExistsAtPath:[NSString stringWithFormat:@"%s/versions/1.21.1/1.21.1.jar", getenv("GAME_DIR")]];
-        caption = ready ? @"게임 파일 준비 끝 · 바로 들어가요" : @"처음 한 번은 게임 파일을 받아요(약 400MB) · Wi-Fi를 추천해요";
+        caption = ready ? @"게임 파일 준비 끝 · 바로 들어가요" : @"처음 한 번은 게임 파일을 받아요(500MB 이상) · Wi-Fi를 추천해요";
     }
     [self.play setTitle:title forState:UIControlStateNormal];
     [self.play setTitleColor:titleColor forState:UIControlStateNormal];
@@ -460,8 +461,12 @@ static UILabel *label(CGFloat size, BOOL bold, UIColor *color) {
     [self add:alert title:until ? [NSString stringWithFormat:@"앱 기간 연장 · %@까지", [fmt stringFromDate:until]] : @"앱 기간 연장"
           run:^{ [HanaRefresh runManually]; }];
     [self add:alert title:@"오류 기록 보내기" run:^{
-        NSURL *log = [NSURL fileURLWithPath:[NSString stringWithFormat:@"%s/latestlog.old.txt", getenv("AME_HOME")]];
-        UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[log] applicationActivities:nil];
+        // 앱 기록 + 게임 기록. hs_err 는 실행 인자(계정 토큰)가 들어 있어 넣지 않는다.
+        NSMutableArray<NSURL *> *logs = [NSMutableArray array];
+        for (NSString *path in @[[NSString stringWithFormat:@"%s/latestlog.old.txt", getenv("AME_HOME")], [HanaGameDirectory() stringByAppendingPathComponent:@"logs/latest.log"]])
+            if ([NSFileManager.defaultManager fileExistsAtPath:path]) [logs addObject:[NSURL fileURLWithPath:path]];
+        if (logs.count == 0) { [self message:@"오류 기록" text:@"아직 보낼 기록이 없어요. 게임을 한 번 켠 뒤 다시 눌러 주세요." extra:nil run:nil]; return; }
+        UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:logs applicationActivities:nil];
         [self present:share from:sender];
     }];
     [self add:alert title:@"하나월드 홈페이지" run:^{ [self openURL:kHome]; }];
