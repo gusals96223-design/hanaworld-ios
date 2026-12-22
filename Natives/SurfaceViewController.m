@@ -515,7 +515,8 @@ static CFTimeInterval hanaImePulseAt;
 // 창(가방 · 상자 · 하나 화면 등)이 열린 동안 보이는 단추를 화면 왼쪽 끝에 세로 한 줄로 비킨다 — 창 가운데 내용을 덮지 않게(안드로이드 HanaControls 하나 판 빈 곳 줄과 같은 생각).
 // 원래 자리는 단추에 붙여 두었다가 창이 닫히면 되돌린다.
 - (void)hanaArrangeMenuColumn {
-    BOOL column = !isGrabbing && ([hanaScreenKind isEqualToString:@"screen"] || [hanaScreenKind isEqualToString:@"hana"]);
+    BOOL map = [hanaScreenKind isEqualToString:@"map"];
+    BOOL column = !isGrabbing && (map || [hanaScreenKind isEqualToString:@"screen"] || [hanaScreenKind isEqualToString:@"hana"]);
     NSMutableArray<UIView *> *shown = [NSMutableArray new];
     for (UIView *view in self.ctrlView.subviews) {
         NSValue *home = objc_getAssociatedObject(view, &hanaHomeKey);
@@ -531,13 +532,14 @@ static CFTimeInterval hanaImePulseAt;
         if (fabs(a.frame.origin.y - b.frame.origin.y) > 1) return a.frame.origin.y < b.frame.origin.y ? NSOrderedAscending : NSOrderedDescending;
         return a.frame.origin.x < b.frame.origin.x ? NSOrderedAscending : NSOrderedDescending;
     }];
-    CGFloat gap = 8, total = -gap;
+    // 월드맵(map)은 지도 왼쪽 아이콘 줄(GUI 20칸, 자동 배율이라 높이/12 이하) 바로 오른쪽에 선다(안드로이드 HanaControls.columnX 와 같은 규칙)
+    CGFloat gap = 8, total = -gap, x = gap + (map ? self.ctrlView.bounds.size.height / 12 : 0);
     for (UIView *view in shown) total += view.frame.size.height + gap;
     CGFloat y = MAX(gap, (self.ctrlView.bounds.size.height - total) / 2);
     for (UIView *view in shown) {
         objc_setAssociatedObject(view, &hanaHomeKey, [NSValue valueWithCGRect:view.frame], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         CGRect frame = view.frame;
-        frame.origin = CGPointMake(gap, y);
+        frame.origin = CGPointMake(x, y);
         view.frame = frame;
         y += frame.size.height + gap;
     }
