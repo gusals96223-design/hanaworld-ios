@@ -707,14 +707,16 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
                 progress(@"하나월드 접속 인증 중", 0.02f);
                 NSData *body = nil; NSHTTPURLResponse *reply = nil;
                 if (ticket) {
-                    @try { body = fetch(request([kPatch stringByAppendingString:@"content.json"], ticket), 16 << 20, &reply); }
+                    NSMutableURLRequest *ask = request([kPatch stringByAppendingString:@"content.json"], ticket);
+                    ask.timeoutInterval = 15;   // 무응답이면 오래 멈추지 않고 깔린 모드팩으로
+                    @try { body = fetch(ask, 16 << 20, &reply); }
                     @catch (NSException *e) {
                         if (![e.name isEqualToString:@"HanaRejected"]) @throw;
                         ticket = nil; [NSFileManager.defaultManager removeItemAtPath:ticketPath error:nil];
                     }
                 }
                 if (!body) {
-                    ticket = authorize(45);
+                    ticket = authorize(15);
                     progress(@"서명된 모드팩 목록 확인 중", 0.04f);
                     body = fetch(request([kPatch stringByAppendingString:@"content.json"], ticket), 16 << 20, &reply);
                 }

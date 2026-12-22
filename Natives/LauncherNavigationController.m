@@ -20,6 +20,7 @@
 #import "ios_uikit_bridge.h"
 #import "utils.h"
 #import "hana/HanaPrepare.h"
+#import "hana/HanaHome.h"
 #import "hana/HanaDiscord.h"
 
 #import <objc/runtime.h>
@@ -339,7 +340,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
                 });
             });
             if (failure) {
-                showDialog(@"하나월드 준비 실패", failure);
+                dispatch_async(dispatch_get_main_queue(), ^{ HanaShowPrepareFailure(failure); });
                 self.task.handleError();
                 return;
             }

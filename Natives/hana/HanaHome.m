@@ -489,3 +489,16 @@ static UILabel *label(CGFloat size, BOOL bold, UIColor *color) {
 void HanaHomeAttach(UISplitViewController *split) {
     [split.view addSubview:[[HanaHomeView alloc] initWithSplit:split]];
 }
+
+// 12-22 사용자 "실행안될때는 새로 클라받아달라고". 앱을 지우면 설정이 날아가 덮어 설치로 안내한다.
+void HanaShowPrepareFailure(NSString *reason) {
+    NSLog(@"[Hana] 준비 실패: %@", reason);
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"준비를 마치지 못했어요"
+        message:[reason stringByAppendingString:@"\n\n계속 안 되면 새로 받아서 설치해 주세요. 앱을 지우지 말고 그대로 덮어 설치하면 설정이 남아요."]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"새로 받기" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [UIApplication.sharedApplication openURL:[NSURL URLWithString:kHome] options:@{} completionHandler:nil];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"닫기" style:UIAlertActionStyleCancel handler:nil]];
+    [currentVC() presentViewController:alert animated:YES completion:nil];
+}
