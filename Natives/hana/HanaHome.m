@@ -7,6 +7,7 @@
 #import "LauncherPreferences.h"
 #import "LauncherPreferencesViewController.h"
 #import "authenticator/BaseAuthenticator.h"
+#import "UIKit+hook.h"
 #import "utils.h"
 
 // 안드로이드 MainMenuFragment 와 같은 값(색·주소·문구). 바꾸면 두 앱을 같이 바꾼다.
@@ -500,5 +501,8 @@ void HanaShowPrepareFailure(NSString *reason) {
         [UIApplication.sharedApplication openURL:[NSURL URLWithString:kHome] options:@{} completionHandler:nil];
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"닫기" style:UIAlertActionStyleCancel handler:nil]];
-    [currentVC() presentViewController:alert animated:YES completion:nil];
+    // currentVC() 는 떠 있는 알림 아래 화면을 돌려줘서 그 위에는 못 띄운다. 맨 위 화면까지 따라간다
+    UIViewController *top = UIWindow.mainWindow.rootViewController;
+    while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) top = top.presentedViewController;
+    [top presentViewController:alert animated:YES completion:nil];
 }
