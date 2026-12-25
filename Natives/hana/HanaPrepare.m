@@ -145,7 +145,8 @@ static NSData *fetch(NSMutableURLRequest *r, NSUInteger max, NSHTTPURLResponse *
         data = d; response = re; error = e; dispatch_semaphore_signal(done);
     }] resume];
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-    // 아예 닿지 않은 실패만 HanaUnreachable(→ 깔린 모드팩으로 켤 수 있음). 서명·거절 오류는 여기 안 든다(안드로이드 HanaProtocol.unreachable).
+    // 아예 닿지 않은 실패만 HanaUnreachable(→ GitHub 쪽 이유를 대신 알림). 서명·거절 오류는 여기 안 든다(안드로이드 HanaProtocol.unreachable).
+    if (error) NSLog(@"[Hana] 연결 실패 %@: %@ %ld", r.URL.host, error.domain, (long)error.code);
     NSInteger code = [error.domain isEqualToString:NSURLErrorDomain] ? error.code : 0;
     if (code == NSURLErrorCannotConnectToHost || code == NSURLErrorTimedOut || code == NSURLErrorCannotFindHost
         || code == NSURLErrorDNSLookupFailed || code == NSURLErrorNotConnectedToInternet || code == NSURLErrorNetworkConnectionLost)
@@ -218,6 +219,7 @@ static void download(NSString *url, NSString *ticket, NSString *dest, long long 
         if (d.status == 416) [NSFileManager.defaultManager removeItemAtPath:dest error:nil];
         if (d.tooBig) { [NSFileManager.defaultManager removeItemAtPath:dest error:nil]; HANA_FAIL(@"받은 파일 크기가 목록과 달라요."); }
         if (!d.error && (d.status == 200 || d.status == 206)) return;
+        NSLog(@"[Hana] 받기 끊김 %d번째: HTTP %ld, %@ %ld", attempt, (long)d.status, d.error.domain, (long)d.error.code);
         if (attempt >= 5) HANA_FAIL(@"모드팩을 받다가 연결이 여러 번 끊겼어요. 와이파이를 확인하고 다시 눌러 주세요. 받은 부분부터 이어서 받아요.");
         [NSThread sleepForTimeInterval:attempt * 2];
     }
@@ -690,19 +692,19 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
 
         // 1) GitHub 릴리스 목록(PC 7.5.0·안드로이드와 같은 자산). 서명·되돌림·빠짐 검사는 8163 과 같고, 하나라도 안 되면 8163 으로.
         progress(@"모드팩 목록 확인 중", 0.02f);
-        BOOL mirrored = NO, oldPack = NO;
+        NSString *mirrorFailure = nil;
         @try {
             NSData *mirror = fetch(request([kMirrorIndex stringByAppendingString:@"manifest.json"], nil), 16 << 20, nil);
             NSDictionary *sig = parseSig(fetch(request([kMirrorIndex stringByAppendingString:@"manifest.json.sig"], nil), 8192, nil));
             if (!verify(mirror, sig[@"sig"])) HANA_FAIL(@"GitHub 모드팩 목록 서명이 맞지 않아요.");
             long long issued = sig[@"issued"] ? envelopeTime(mirror, sig[@"issued"], sig[@"sig2"]) : -1;
             syncPack(game, mirror, issued, NO, kMirrorFiles, nil, progress);
-            mirrored = YES;
         } @catch (NSException *e) {
             if ([e.name isEqualToString:@"HanaNoSpace"]) @throw;   // 다른 서버로 받아도 같다
-            NSLog(@"[Hana] GitHub 모드팩 목록 못 씀 → 8163 으로: %@", e.reason);
+            mirrorFailure = e.reason ?: e.name;
+            NSLog(@"[Hana] GitHub 모드팩 못 받음 → 8163 으로: %@", mirrorFailure);
         }
-        if (mirrored) {
+        if (!mirrorFailure) {
             // 전환 3-2 전까지 관문 기록이 8163 에서만 남아 접속 인증만 남긴다. 3초는 느린 망에서 놓쳐 관문에서 튕김 → 안드로이드처럼 15초. 실패해도 게임은 켠다.
             if (!ticket) {
                 progress(@"하나월드 접속 인증 중", 0.82f);
@@ -716,12 +718,12 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
             }
         } else {
             @try {
-                // 2) 8163(예전 길). 3) 여기도 아예 닿지 않고 깔린 모드팩이 있으면 그대로 켠다(syncPack 은 다 받고 검사한 뒤에만 바꾼다).
+                // 2) 8163(예전 길). 3) 여기도 닿지 않으면 켜지 않고 GitHub 쪽 이유를 알린다(12-25 문의: 옛 모드로 켜져 접속이 튕김, 안드로이드 HanaFetch.failure).
                 progress(@"하나월드 접속 인증 중", 0.02f);
                 NSData *body = nil; NSHTTPURLResponse *reply = nil;
                 if (ticket) {
                     NSMutableURLRequest *ask = request([kPatch stringByAppendingString:@"content.json"], ticket);
-                    ask.timeoutInterval = 15;   // 무응답이면 오래 멈추지 않고 깔린 모드팩으로
+                    ask.timeoutInterval = 15;   // 무응답이면 오래 멈추지 않는다
                     @try { body = fetch(ask, 16 << 20, &reply); }
                     @catch (NSException *e) {
                         if (![e.name isEqualToString:@"HanaRejected"]) @throw;
@@ -737,9 +739,8 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
                 long long issued = verifyEnvelope(body, [reply valueForHTTPHeaderField:@"X-Hana-Issued"], [reply valueForHTTPHeaderField:@"X-Hana-Signature2"]);
                 syncPack(game, body, issued, YES, [kPatch stringByAppendingString:@"f/"], ticket, progress);
             } @catch (NSException *e) {
-                if (![e.name isEqualToString:@"HanaUnreachable"] || fileSize([game stringByAppendingPathComponent:@"hana/mobile-state.json"]) < 0) @throw;
-                NSLog(@"[Hana] GitHub · 8163 둘 다 닿지 않음 → 깔린 모드팩으로 켬: %@", e.reason);
-                oldPack = YES;
+                if (![e.name isEqualToString:@"HanaUnreachable"]) @throw;
+                HANA_FAIL(([NSString stringWithFormat:@"새 게임 파일을 받지 못해 게임을 켜지 않았어요.\n(%@)", mirrorFailure]));
             }
         }
 
@@ -764,7 +765,7 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
         writeText(setupPath, jsonText(setup));
         seedServers(game);
         writeLaunchTicket(game, uuid);   // 서버 hana-launch 가 켜지면 쓰인다(지금 mode=off 라 있어도 무시됨)
-        progress(oldPack ? @"새 게임 파일이 있는지 확인하지 못해 전에 받은 파일로 시작해요" : @"게임 실행 준비 완료", 1);
+        progress(@"게임 실행 준비 완료", 1);
         return nil;
     } @catch (NSException *e) {
         if ([e.name hasPrefix:@"Hana"]) return e.reason;

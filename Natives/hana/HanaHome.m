@@ -462,9 +462,9 @@ static UILabel *label(CGFloat size, BOOL bold, UIColor *color) {
     [self add:alert title:until ? [NSString stringWithFormat:@"앱 기간 연장 · %@까지", [fmt stringFromDate:until]] : @"앱 기간 연장"
           run:^{ [HanaRefresh runManually]; }];
     [self add:alert title:@"오류 기록 보내기" run:^{
-        // 앱 기록 + 게임 기록. hs_err 는 실행 인자(계정 토큰)가 들어 있어 넣지 않는다.
+        // 앱 기록(이번 · 지난번) + 게임 기록. 준비에 실패하면 게임이 안 켜져 이유가 이번 기록에만 있다(12-25). hs_err 는 실행 인자(계정 토큰)가 들어 있어 넣지 않는다.
         NSMutableArray<NSURL *> *logs = [NSMutableArray array];
-        for (NSString *path in @[[NSString stringWithFormat:@"%s/latestlog.old.txt", getenv("AME_HOME")], [HanaGameDirectory() stringByAppendingPathComponent:@"logs/latest.log"]])
+        for (NSString *path in @[[NSString stringWithFormat:@"%s/latestlog.txt", getenv("AME_HOME")], [NSString stringWithFormat:@"%s/latestlog.old.txt", getenv("AME_HOME")], [HanaGameDirectory() stringByAppendingPathComponent:@"logs/latest.log"]])
             if ([NSFileManager.defaultManager fileExistsAtPath:path]) [logs addObject:[NSURL fileURLWithPath:path]];
         if (logs.count == 0) { [self message:@"오류 기록" text:@"아직 보낼 기록이 없어요. 게임을 한 번 켠 뒤 다시 눌러 주세요." extra:nil run:nil]; return; }
         UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:logs applicationActivities:nil];
@@ -492,11 +492,12 @@ void HanaHomeAttach(UISplitViewController *split) {
 }
 
 // 12-22 사용자 "실행안될때는 새로 클라받아달라고". 앱을 지우면 설정이 날아가 덮어 설치로 안내한다.
-void HanaShowPrepareFailure(NSString *reason) {
+void HanaShowPrepareFailure(NSString *reason, void (^retry)(void)) {
     NSLog(@"[Hana] 준비 실패: %@", reason);
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"준비를 마치지 못했어요"
         message:[reason stringByAppendingString:@"\n\n계속 안 되면 새로 받아서 설치해 주세요. 앱을 지우지 말고 그대로 덮어 설치하면 설정이 남아요."]
         preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"다시 시도" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { retry(); }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"새로 받기" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [UIApplication.sharedApplication openURL:[NSURL URLWithString:kHome] options:@{} completionHandler:nil];
     }]];

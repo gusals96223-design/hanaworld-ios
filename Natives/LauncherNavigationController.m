@@ -340,7 +340,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
                 });
             });
             if (failure) {
-                dispatch_async(dispatch_get_main_queue(), ^{ HanaShowPrepareFailure(failure); });
+                dispatch_async(dispatch_get_main_queue(), ^{ HanaShowPrepareFailure(failure, ^{ [weakSelf launchMinecraft:sender]; }); });
                 self.task.handleError();
                 return;
             }
