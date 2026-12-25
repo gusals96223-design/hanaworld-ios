@@ -16,6 +16,7 @@ char *hana_rp_check(const char *pairing_file, const char *device_ip, const char 
 static NSString *const kService = @"kr.hanaworld.refresh";
 static NSString *const kExpiresKey = @"HanaRefreshExpires";
 static NSString *const kAskedKey = @"HanaRefreshAsked";
+static NSString *const kAutoTriedKey = @"HanaRefreshAutoTried"; // 묻지 않고 설치를 시작해 본 마지막 판
 static BOOL running;
 // 앱 새 판은 이 공개 저장소의 릴리스(태그 b<CI 판 번호>)에서 받는다. CI(hana-build.yml)가 올린다.
 static NSString *const kRepo = @"gusals96223-design/hanaworld-ios";
@@ -272,14 +273,17 @@ static char *askCode(void *ctx, const char *paramsJSON) {
 
 // 새 판이 있으면 깔고, 없으면(또는 '나중에') 필요할 때만 기간 연장. manual = '앱 기간 연장' 버튼.
 // 애플 계정이 저장된 폰은 묻지 않고 다 받는 대로 설치한다(12-25 사용자 "자동 업데이트 되게"). 그사이 게임을 시작했으면 다음에 켤 때 설치한다.
+// 같은 판을 해 봤는데도 옛 판이면 실패한 것이라, 켤 때마다 되풀이하지 않고 묻는다.
 + (void)checkUpdateManual:(BOOL)manual {
     [self latestBuild:^(NSInteger latest) {
         NSInteger mine = self.myBuild;
         if (mine > 0 && latest > mine) {
-            if (!manual && self.savedAccount && HanaBuiltInJIT.wifiUp && !HanaBuiltInJIT.unavailableReason) {
+            NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+            if (!manual && [prefs integerForKey:kAutoTriedKey] != latest && self.savedAccount && HanaBuiltInJIT.wifiUp && !HanaBuiltInJIT.unavailableReason) {
                 [self prefetch:latest then:^(NSString *err) {
                     if (!self.launcherIdle) return;
-                    if (!err) [self start:latest]; else if (self.expiringSoon) [self start:0];
+                    if (!err) { [prefs setInteger:latest forKey:kAutoTriedKey]; [self start:latest]; }
+                    else if (self.expiringSoon) [self start:0];
                 }];
                 return;
             }
