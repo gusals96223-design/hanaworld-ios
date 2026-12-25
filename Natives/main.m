@@ -45,8 +45,12 @@ bool init_checkForsubstrated() {
     // Please kindly tell pwn20wnd that he sucks
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
     size_t miblen = 4;
-    size_t size;
+    // 하나월드: 원판은 초기값이 없어, 폰이 크기를 안 알려 주면 쓰레기값으로 58~63GB 를 예약해 게임 메모리 자리가 모자랐다(12-25 실측).
+    size_t size = 0;
     int st = sysctl(mib, miblen, NULL, &size, NULL, 0);
+    if (st != 0 || size == 0) {
+        return false;
+    }
     struct kinfo_proc * process = NULL;
     struct kinfo_proc * newprocess = NULL;
     do {
