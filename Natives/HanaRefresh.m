@@ -1,6 +1,8 @@
 #import <Security/Security.h>
 #import "HanaRefresh.h"
 #import "HanaBuiltInJIT.h"
+#import "LauncherNavigationController.h"
+#import "LauncherSplitViewController.h"
 #import "UIKit+hook.h"
 #import "utils.h"
 
@@ -241,6 +243,9 @@ static char *askCode(void *ctx, const char *paramsJSON) {
             for (NSURLSessionTask *t in tasks) {
                 if (t.taskDescription.integerValue == build) have = YES; else [t cancel]; // 옛 판 받기는 멈춘다
             }
+            // 받아만 두고 안 깐 사이 더 새 판이 나온 경우: 옛 설치 파일(약 200MB)을 남기지 않는다.
+            for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:storeDir() error:nil])
+                if ([f hasPrefix:@"update-b"]) [NSFileManager.defaultManager removeItemAtPath:[storeDir() stringByAppendingPathComponent:f] error:nil];
             if (done) { dlWaitBuild = build; dlDone = done; }
             if (have) return;
             dlFraction = 0;
@@ -257,11 +262,27 @@ static char *askCode(void *ctx, const char *paramsJSON) {
     return !exp || [exp timeIntervalSinceNow] <= 3 * 86400;
 }
 
-// 새 판이 있으면 묻고, 없으면(또는 '나중에') 필요할 때만 기간 연장. manual = '앱 기간 연장' 버튼.
+// 첫 화면에 아무 창도 없고 게임 준비 중도 아닐 때만 YES. 게임이 켜지면 rootViewController 가 게임 화면으로 바뀐다.
++ (BOOL)launcherIdle {
+    UISplitViewController *root = (id)UIWindow.mainWindow.rootViewController;
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive || ![root isKindOfClass:LauncherSplitViewController.class] || root.presentedViewController) return NO;
+    LauncherNavigationController *nav = (id)root.viewControllers.lastObject;
+    return [nav isKindOfClass:LauncherNavigationController.class] && nav.progressViewMain.hidden;
+}
+
+// 새 판이 있으면 깔고, 없으면(또는 '나중에') 필요할 때만 기간 연장. manual = '앱 기간 연장' 버튼.
+// 애플 계정이 저장된 폰은 묻지 않고 다 받는 대로 설치한다(12-25 사용자 "자동 업데이트 되게"). 그사이 게임을 시작했으면 다음에 켤 때 설치한다.
 + (void)checkUpdateManual:(BOOL)manual {
     [self latestBuild:^(NSInteger latest) {
         NSInteger mine = self.myBuild;
         if (mine > 0 && latest > mine) {
+            if (!manual && self.savedAccount && HanaBuiltInJIT.wifiUp && !HanaBuiltInJIT.unavailableReason) {
+                [self prefetch:latest then:^(NSString *err) {
+                    if (!self.launcherIdle) return;
+                    if (!err) [self start:latest]; else if (self.expiringSoon) [self start:0];
+                }];
+                return;
+            }
             [self prefetch:latest then:nil];
             BOOL ready = [NSFileManager.defaultManager fileExistsAtPath:ipaPath(latest)];
             NSString *msg = ready

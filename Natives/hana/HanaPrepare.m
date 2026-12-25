@@ -617,23 +617,21 @@ static void syncPack(NSString *game, NSData *body, long long issued, BOOL fresh,
         }
         if (rename(from.fileSystemRepresentation, dest.fileSystemRepresentation) != 0) HANA_FAIL(@"모드팩 파일을 넣지 못했어요. 휴대폰 저장 공간을 확인해 주세요.");
     }
-    // 서버 목록에 없는 모드: 앱이 받았던 옛 판은 지우고(안드로이드와 같음, 옆 폴더에 판마다 쌓이던 것), 유저가 직접 넣은 것은 옆 폴더로 옮긴다.
-    NSSet *ours = [NSSet setWithArray:[priorFiles isKindOfClass:NSArray.class] ? priorFiles : @[]];
+    // 서버 목록에 없는 모드는 지운다(12-25 사용자 "기존 데이터는 남기지말고 제거", 안드로이드와 같음).
     NSString *modsDir = [game stringByAppendingPathComponent:@"mods"];
-    NSString *aside = [game stringByAppendingPathComponent:@"hana/removed-mods"];
     for (NSString *jar in [fm contentsOfDirectoryAtPath:modsDir error:nil]) {
         if (![jar.lowercaseString hasSuffix:@".jar"] || [paths containsObject:[@"/mods/" stringByAppendingString:jar]]) continue;
         NSString *from = [modsDir stringByAppendingPathComponent:jar];
         if (fileSize(from) < 0) continue;
-        if ([ours containsObject:[@"/mods/" stringByAppendingString:jar]]) { [fm removeItemAtPath:from error:nil]; continue; }
-        ensureDir(aside);
-        [fm removeItemAtPath:[aside stringByAppendingPathComponent:jar] error:nil];
-        [fm moveItemAtPath:from toPath:[aside stringByAppendingPathComponent:jar] error:nil];
+        if (![fm removeItemAtPath:from error:nil]) HANA_FAIL(@"이전 모드를 정리하지 못했어요. 앱을 완전히 닫고 다시 켜 주세요.");
     }
-    installIosFixes(game);   // 위 정리 뒤에 넣어야 옆 폴더로 밀려나지 않는다
+    installIosFixes(game);   // 위 정리 뒤에 넣어야 함께 지워지지 않는다
     writeText([game stringByAppendingPathComponent:@"hana/sync-state.json"], jsonText(@{@"serial": @(serial), @"rev": manifest[@"rev"] ?: @""}));
     writeText([game stringByAppendingPathComponent:@"hana/manifest.json"], [[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding]);
     writeText(statePath, jsonText(@{@"issued": @(MAX(issued, [previous[@"issued"] longLongValue])), @"serial": @(serial), @"files": paths.allObjects}));
+    // 옛 앱이 옆으로 치워 둔 모드와 받다 만 파일. 못 지워도 게임은 켠다(다음에 다시 지운다).
+    [fm removeItemAtPath:[game stringByAppendingPathComponent:@"hana/removed-mods"] error:nil];
+    [fm removeItemAtPath:stage error:nil];
 }
 
 NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
