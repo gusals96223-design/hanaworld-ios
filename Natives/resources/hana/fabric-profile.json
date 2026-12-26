@@ -8,7 +8,7 @@
   "arguments": {
     "game": [
       "--quickPlayMultiplayer",
-      "www.hanaworld.kro.kr:25565"
+      "play.hanaworldmc.kr:25565"
     ],
     "jvm": [
       "-XX:+UnlockDiagnosticVMOptions",

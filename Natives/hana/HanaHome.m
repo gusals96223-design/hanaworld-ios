@@ -12,7 +12,7 @@
 
 // 안드로이드 MainMenuFragment 와 같은 값(색·주소·문구). 바꾸면 두 앱을 같이 바꾼다.
 #define HEX(v) [UIColor colorWithRed:((v>>16)&0xff)/255.0 green:((v>>8)&0xff)/255.0 blue:(v&0xff)/255.0 alpha:((v>>24)&0xff)/255.0]
-static NSString *const kHome = @"https://sites.google.com/view/hanaworld/";
+static NSString *const kHome = @"https://www.hanaworldmc.kr/";
 static NSString *const kDiscord = @"https://discord.gg/Ge4AVCMGgW";
 static NSString *const kNotices = @"https://script.google.com/macros/s/AKfycbwoeZVNlAdypoYRFM4EvDyEU5S0z85rhZTvHsSIADhFyJYvvmQLOV1sbLgAMofs9zSm/exec?format=json";
 

@@ -10,8 +10,8 @@
 
 NSString *const HanaVersionId = @"fabric-loader-0.20.1-1.21.1";
 static NSString *const kProfileName = @"하나월드";
-static NSString *const kServer = @"www.hanaworld.kro.kr:25565";
-static NSString *const kPatch = @"http://www.hanaworld.kro.kr:8163/patch/";
+static NSString *const kServer = @"play.hanaworldmc.kr:25565";
+static NSString *const kPatch = @"http://play.hanaworldmc.kr:8163/patch/";
 // 12-17 TCPShield 전환: 25565 밖 포트(8163)는 막히므로 목록·파일을 GitHub 릴리스에서 먼저 받는다(PC 7.5.0·안드로이드와 같은 자산).
 static NSString *const kMirrorIndex = @"https://github.com/gusals96223-design/hanaworld-launcher/releases/download/patch-index/";
 static NSString *const kMirrorFiles = @"https://github.com/gusals96223-design/hanaworld-launcher/releases/download/patch-files/";
@@ -424,6 +424,45 @@ static void applyOptions(NSString *game) {
     setPrefObject(@"java.allocated_memory", NSProcessInfo.processInfo.physicalMemory > (7ULL << 30) ? @3072 : @2048);
 }
 
+// 12-27 서버 주소가 우리 도메인으로 바뀌었다. 게임은 서버마다의 기록을 주소로 구분하므로, 옛 주소로 남은 서버 목록 칸과
+// Xaero 지도·웨이포인트 폴더를 새 주소로 옮긴다(PC HostMove · 안드로이드 HanaHostMove 와 같은 규칙). 실패해도 게임은 켠다.
+static NSData *ipTag(NSString *address) {   // NBT 글 칸 "ip": 앞에 붙은 길이까지 맞춰 찾으므로 다른 서버 칸은 바이트 그대로다
+    NSData *value = [address dataUsingEncoding:NSUTF8StringEncoding];
+    uint8_t head[] = {8, 0, 2, 'i', 'p', (uint8_t)(value.length >> 8), (uint8_t)value.length};
+    NSMutableData *d = [NSMutableData dataWithBytes:head length:sizeof(head)];
+    [d appendData:value];
+    return d;
+}
+static void moveOldHost(NSString *game) {
+    NSArray<NSString *> *olds = @[@"www.hanaworld.kro.kr", @"hanaworld.kro.kr"];   // www 쪽이 실제로 쓰이던 이름이라 먼저 본다
+    NSString *list = [game stringByAppendingPathComponent:@"servers.dat"];
+    NSMutableData *d = [NSMutableData dataWithContentsOfFile:list];
+    BOOL changed = NO;
+    for (NSString *old in olds) for (NSString *form in @[old, [old stringByAppendingString:@":25565"]]) {
+        NSData *from = ipTag(form), *to = ipTag(kServer);
+        NSRange r;
+        while (d && (r = [d rangeOfData:from options:0 range:NSMakeRange(0, d.length)]).location != NSNotFound) {
+            [d replaceBytesInRange:r withBytes:to.bytes length:to.length];
+            changed = YES;
+        }
+    }
+    if (changed) [d writeToFile:list atomically:YES];
+    // "직접 연결" 칸에 미리 적혀 있는 마지막 주소
+    NSString *options = [game stringByAppendingPathComponent:@"options.txt"], *text = readText(options);
+    NSString *moved = [text stringByReplacingOccurrencesOfString:@"(?m)^lastServer:(www\\.)?hanaworld\\.kro\\.kr(:25565)?$"
+        withString:[@"lastServer:" stringByAppendingString:kServer] options:NSRegularExpressionSearch range:NSMakeRange(0, text.length)];
+    if (moved && ![moved isEqualToString:text]) [moved writeToFile:options atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *host = [kServer componentsSeparatedByString:@":"].firstObject;
+    for (NSString *kind in @[@"minimap", @"world-map"]) {
+        NSString *root = [[game stringByAppendingPathComponent:@"xaero"] stringByAppendingPathComponent:kind];
+        NSString *target = [root stringByAppendingPathComponent:[@"Multiplayer_" stringByAppendingString:host]];
+        // ponytail: 새 이름 폴더가 이미 있으면 합치지 않고 둔다(moveItemAtPath 가 실패). 새 주소로 처음 켜기 전에 옮기므로 보통은 없다.
+        for (NSString *old in olds)
+            [fm moveItemAtPath:[root stringByAppendingPathComponent:[@"Multiplayer_" stringByAppendingString:old]] toPath:target error:nil];
+    }
+}
+
 // servers.dat 에 '하나월드' 한 줄(없을 때만). NBT: 이름 없는 묶음 > servers 목록 > {name, ip, acceptTextures}
 static void seedServers(NSString *game) {
     NSString *path = [game stringByAppendingPathComponent:@"servers.dat"];
@@ -494,11 +533,16 @@ void HanaSeedProfile(void) {
     installControls();
     NSString *versionDir = [NSString stringWithFormat:@"%s/versions/%@", getenv("GAME_DIR"), HanaVersionId];
     NSString *versionJson = [versionDir stringByAppendingPathComponent:[HanaVersionId stringByAppendingString:@".json"]];
-    if (fileSize(versionJson) < 0) {
-        // Fabric 버전 파일은 앱에 넣어 둔 것(로더 판 고정, 하나월드 바로 접속 인자 포함). 로더를 올리면 이 파일도 같이 바꾼다.
-        NSString *bundled = [NSBundle.mainBundle pathForResource:@"fabric-profile" ofType:@"json" inDirectory:@"hana"];
+    // Fabric 버전 파일은 앱에 넣어 둔 것(로더 판 고정, 하나월드 바로 접속 인자 포함). 로더를 올리면 이 파일도 같이 바꾼다.
+    NSString *bundled = [NSBundle.mainBundle pathForResource:@"fabric-profile" ofType:@"json" inDirectory:@"hana"];
+    NSString *installed = readText(versionJson);
+    if (!installed) {
         [NSFileManager.defaultManager createDirectoryAtPath:versionDir withIntermediateDirectories:YES attributes:nil error:nil];
         if (bundled) [NSFileManager.defaultManager copyItemAtPath:bundled toPath:versionJson error:nil];
+    } else if ([installed containsString:@"www.hanaworld.kro.kr:25565"]) {
+        // 12-27 이미 깔린 폰은 이 파일의 바로 접속 주소가 옛 주소로 남아 있다. 주소만 바꾼다.
+        [[installed stringByReplacingOccurrencesOfString:@"www.hanaworld.kro.kr:25565" withString:kServer]
+            writeToFile:versionJson atomically:YES encoding:NSUTF8StringEncoding error:nil];
     }
     PLProfiles *profiles = [[PLProfiles alloc] initWithCurrentInstance];
     for (NSDictionary *p in profiles.profiles.allValues)
@@ -761,6 +805,7 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
         applyScreen(game);
         restoreWipedPacks(game);
         writeText(setupPath, jsonText(setup));
+        moveOldHost(game);
         seedServers(game);
         writeLaunchTicket(game, uuid);   // 서버 hana-launch 가 켜지면 쓰인다(지금 mode=off 라 있어도 무시됨)
         progress(@"게임 실행 준비 완료", 1);
