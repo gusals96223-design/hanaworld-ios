@@ -29,3 +29,7 @@ hex = "0.4.3"
 opt-level = "s"
 lto = true
 codegen-units = 1
+
+# 애플 로그인 고침(-20970, 12-25)만 얹은 0.6.0. 설치·서명 동작은 원본 그대로.
+[patch.crates-io]
+isideload = { path = "../vendor/isideload" }

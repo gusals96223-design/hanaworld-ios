@@ -1,6 +1,9 @@
 use futures::FutureExt;
 use isideload::{
-    anisette::{AnisetteClientInfo, remote_v3::RemoteV3AnisetteProvider},
+    anisette::{
+        AnisetteClientInfo,
+        remote_v3::{ANISETTE_STATE_KEY, RemoteV3AnisetteProvider},
+    },
     auth::apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse},
     dev::{
         app_ids::{AppIdsApi, ListAppIdsResponse},
@@ -138,7 +141,7 @@ pub fn invalidate_account(sideloader_state: State<'_, SideloaderMutex>) {
 
 #[tauri::command]
 pub fn reset_anisette_state() -> Result<bool, AppError> {
-    let state_entry = Entry::new("iloader", "anisette_state").map_err(|e| {
+    let state_entry = Entry::new("iloader", ANISETTE_STATE_KEY).map_err(|e| {
         AppError::KeyringWithMessage(
             "Failed to create keyring entry for anisette".into(),
             e.to_string(),

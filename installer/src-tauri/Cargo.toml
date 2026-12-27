@@ -50,3 +50,7 @@ hex = "0.4.3"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
+
+# 애플 로그인 고침(-20970, 12-25)만 얹은 0.6.0. 설치·서명 동작은 원본 그대로.
+[patch.crates-io]
+isideload = { path = "../../vendor/isideload" }
