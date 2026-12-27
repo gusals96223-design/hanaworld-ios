@@ -64,6 +64,11 @@ jobs:
           cp HanaRefresh/Cargo.lock artifacts-lock.txt
           ls -la build-jit/libhana_refresh.a
 
+      # 시험 빌드에서만: 우리 코드로 애플 서버에 첫 로그인 요청을 보내 앱이 막히지 않는지 본다(없는 계정, 비밀값 없음).
+      - name: Test in-app refresh login
+        if: ${{ !inputs.publish }}
+        run: cd HanaRefresh && cargo test -- --include-ignored --nocapture
+
       - name: Build ipa (slimmed = no bundled JRE, sideload entitlements)
         env:
           HANA_LAUNCH_KEY: ${{ secrets.HANA_LAUNCH_KEY }}

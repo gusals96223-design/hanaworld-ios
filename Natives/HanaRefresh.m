@@ -458,6 +458,17 @@ static char *askCode(void *ctx, const char *paramsJSON) {
     if ([step isEqualToString:@"auth"]) {
         [self forgetAccount];
         [self alert:@"애플 로그인 실패" message:[@"이메일이나 비밀번호가 맞지 않아요.\n'앱 기간 연장'을 다시 눌러 넣어 주세요." stringByAppendingString:detail]];
+    } else if ([step isEqualToString:@"blocked"]) {
+        // 애플이 앱을 거절한 것일 수 있어 계정을 바로 지우지 않는다(12-25 에 모두 "비밀번호가 맞지 않아요"로 잘못 안내됨).
+        // 정말 잘못 넣은 사람도 같은 번호를 받을 수 있어, 다시 넣을 길은 남긴다.
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"애플이 로그인을 받지 않았어요"
+            message:[@"이메일과 비밀번호를 맞게 넣었다면 이 화면을 찍어 운영진에게 보내 주세요." stringByAppendingString:detail] preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"계정 다시 넣기" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+            [self forgetAccount];
+            [self runManually];
+        }]];
+        [a addAction:[UIAlertAction actionWithTitle:@"확인" style:UIAlertActionStyleCancel handler:nil]];
+        [topVC() presentViewController:a animated:YES completion:nil];
     } else if ([step isEqualToString:@"sign"]) {
         [self alert:@"새 버전을 설치하지 못했어요" message:[@"잠시 뒤 다시 받아 주세요.\n계속 안 되면 이 화면을 찍어 운영진에게 보내 주세요." stringByAppendingString:detail]];
     } else if ([step isEqualToString:@"install"]) {

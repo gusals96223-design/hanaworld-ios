@@ -87,8 +87,8 @@ unsafe impl Send for Cb {}
 unsafe impl Sync for Cb {}
 
 /// 갱신 한 번. 오래 걸리니 메인 스레드가 아닌 곳에서 부른다(cb 가 화면을 기다리므로).
-/// 돌려주는 JSON: {"ok":true,"expires":유닉스초} 또는 {"ok":false,"step":"cancel|auth|login|apple|download|sign|install|device","error":"..."}.
-/// auth = 애플이 계정을 거절(비밀번호 등), login = 그 밖 로그인 실패(인터넷·anisette).
+/// 돌려주는 JSON: {"ok":true,"expires":유닉스초} 또는 {"ok":false,"step":"cancel|auth|blocked|login|apple|download|sign|install|device","error":"..."}.
+/// auth = 애플이 계정을 거절(비밀번호 등), blocked = 애플이 이 앱을 거절한 것일 수 있음(계정 탓으로 단정하지 않음), login = 그 밖 로그인 실패(인터넷·anisette).
 /// 돌려받은 문자열은 hana_refresh_free 로 푼다.
 #[no_mangle]
 pub unsafe extern "C" fn hana_refresh(req: *const c_char, cb: TfaFn, ctx: *mut c_void) -> *mut c_char {
@@ -127,6 +127,15 @@ fn ask(cb: Cb, params: TwoFactorCallbackParams) -> Option<String> {
         let s = CStr::from_ptr(r).to_string_lossy().trim().to_string();
         libc::free(r as *mut c_void);
         Some(s)
+    }
+}
+
+/// 애플 오류 번호 → 앱이 보여 줄 단계. 셋은 비밀번호를 보내기 전에도 나온다(-20970 은 12-27 에 직접 확인, 나머지는 원작 제보).
+fn login_step(code: Option<i64>) -> &'static str {
+    match code {
+        Some(-20970 | -29004 | -22410) => "blocked",
+        Some(_) => "auth",
+        None => "login",
     }
 }
 
@@ -170,13 +179,11 @@ async fn run(req: Req, cb: Cb) -> Result<i64, (&'static str, String)> {
             if ABORTED.load(Ordering::Relaxed) {
                 return ("cancel", e.to_string());
             }
-            let auth = e.iter_reports().any(|c| {
-                matches!(
-                    c.downcast_current_context::<isideload::SideloadError>(),
-                    Some(isideload::SideloadError::AuthWithMessage(..))
-                )
+            let code = e.iter_reports().find_map(|c| match c.downcast_current_context::<isideload::SideloadError>() {
+                Some(isideload::SideloadError::AuthWithMessage(code, _)) => Some(*code),
+                _ => None,
             });
-            (if auth { "auth" } else { "login" }, format!("{e:?}"))
+            (login_step(code), format!("{e:?}"))
         })?;
 
     let mut dev = DeveloperSession::from_account(&mut account).await.map_err(apple)?;
@@ -480,5 +487,38 @@ mod tests {
         assert_eq!(super::port_list(&[]), vec![49152]);
         assert_eq!(super::port_list(&[49152, 49898, 49898, 0]), vec![49898, 49152]);
         assert_eq!(super::port_list(&[1, 2, 3, 4]), vec![1, 2, 3, 49152]);
+    }
+
+    #[test]
+    fn only_client_rejections_keep_the_saved_account() {
+        assert_eq!(super::login_step(Some(-20970)), "blocked");
+        assert_eq!(super::login_step(Some(-22406)), "auth"); // 비밀번호 틀림
+        assert_eq!(super::login_step(None), "login");
+    }
+
+    /// 없는 계정으로 진짜 애플 서버에 첫 요청까지만 보낸다. 애플이 또 이 앱을 막으면 여기서 걸린다.
+    #[test]
+    #[ignore = "인터넷 필요: cargo test -- --include-ignored"]
+    fn apple_does_not_reject_this_client() {
+        unsafe extern "C" fn no_code(_: *mut std::ffi::c_void, _: *const std::ffi::c_char) -> *mut std::ffi::c_char {
+            std::ptr::null_mut()
+        }
+        let dir = std::env::temp_dir().join(format!("hana-login-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let req = serde_json::json!({
+            "email": format!("hana-probe-{}@example.com", std::process::id()), "password": "not-a-real-password",
+            "anisette": "mac-ani.jkcoxson.com", "storage_dir": dir, "pairing_file": "", "bundle_id": "", "device_ip": "",
+        });
+        let req = std::ffi::CString::new(req.to_string()).unwrap();
+        let out = unsafe {
+            let p = super::hana_refresh(req.as_ptr(), no_code, std::ptr::null_mut());
+            let s = std::ffi::CStr::from_ptr(p).to_str().unwrap().to_string();
+            super::hana_refresh_free(p);
+            s
+        };
+        println!("{out}");
+        let res: serde_json::Value = serde_json::from_str(&out).unwrap();
+        // "auth" = 애플이 앱은 받아들이고 계정만 거절. "blocked" 면 앱이 막힌 것, "login" 이면 인터넷·anisette 문제.
+        assert_eq!(res["step"], "auth", "{out}");
     }
 }
