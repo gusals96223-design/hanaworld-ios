@@ -3,6 +3,12 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <CommonCrypto/CommonHMAC.h>
 #import <Security/Security.h>
+#import <errno.h>
+#import <fcntl.h>
+#import <netdb.h>
+#import <poll.h>
+#import <sys/socket.h>
+#import <unistd.h>
 #import "HanaPrepare.h"
 #import "../authenticator/BaseAuthenticator.h"
 #import "../LauncherPreferences.h"
@@ -163,6 +169,26 @@ static NSDictionary *fetchJSONWith(NSMutableURLRequest *r) {
     return o;
 }
 static NSDictionary *fetchJSON(NSString *url) { return fetchJSONWith(request(url, nil)); }
+// ms 안에 TCP 로 붙는지만 본다(안드로이드 HanaInstaller.answers).
+static BOOL answers(const char *host, const char *port, int ms) {
+    struct addrinfo hints = { .ai_socktype = SOCK_STREAM }, *list = NULL;
+    if (getaddrinfo(host, port, &hints, &list) != 0) return NO;
+    BOOL ok = NO;
+    for (struct addrinfo *a = list; a && !ok; a = a->ai_next) {
+        int s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (s < 0) continue;
+        fcntl(s, F_SETFL, O_NONBLOCK);
+        if (connect(s, a->ai_addr, a->ai_addrlen) == 0) ok = YES;
+        else if (errno == EINPROGRESS) {
+            struct pollfd p = { .fd = s, .events = POLLOUT };
+            int failed = 0; socklen_t size = sizeof(failed);
+            ok = poll(&p, 1, ms) == 1 && getsockopt(s, SOL_SOCKET, SO_ERROR, &failed, &size) == 0 && failed == 0;
+        }
+        close(s);
+    }
+    freeaddrinfo(list);
+    return ok;
+}
 
 // 큰 파일(140 MB)이 끊겨도 받던 곳부터 이어받고(Range), 받는 동안 MB 가 오르게.
 @interface HanaDownload : NSObject <NSURLSessionDataDelegate>
@@ -732,6 +758,15 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
             return t;
         };
 
+        // 8163 이 밖에서 막혀 답이 없으면 켤 때마다 15초를 그냥 기다렸다(12-27 실제 폰). 3초 안에 붙는지를 목록 받기와 함께 미리 본다.
+        __block BOOL gateUp = NO;
+        dispatch_semaphore_t probed = dispatch_semaphore_create(0);
+        dispatch_time_t probeEnd = dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC);
+        if (!ticket) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            gateUp = answers("play.hanaworldmc.kr", "8163", 3000);
+            dispatch_semaphore_signal(probed);
+        });
+
         // 1) GitHub 릴리스 목록(PC 7.5.0·안드로이드와 같은 자산). 서명·되돌림·빠짐 검사는 8163 과 같고, 하나라도 안 되면 8163 으로.
         progress(@"모드팩 목록 확인 중", 0.02f);
         NSString *mirrorFailure = nil;
@@ -747,8 +782,8 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
             NSLog(@"[Hana] GitHub 모드팩 못 받음 → 8163 으로: %@", mirrorFailure);
         }
         if (!mirrorFailure) {
-            // 전환 3-2 전까지 관문 기록이 8163 에서만 남아 접속 인증만 남긴다. 3초는 느린 망에서 놓쳐 관문에서 튕김 → 안드로이드처럼 15초. 실패해도 게임은 켠다.
-            if (!ticket) {
+            // 전환 3-2 전까지 관문 기록이 8163 에서만 남아 접속 인증만 남긴다. 붙는 것만 3초, 붙었으면 답은 15초까지(안드로이드와 같음). 실패해도 게임은 켠다.
+            if (!ticket && dispatch_semaphore_wait(probed, probeEnd) == 0 && gateUp) {
                 progress(@"하나월드 접속 인증 중", 0.82f);
                 // 8163 이 Mojang 확인이 늦으면 503 을 준다(12-23 01:28). 그냥 켜면 관문에서 튕기니 한 번 더 한다
                 for (int attempt = 1; attempt <= 2; attempt++) {
