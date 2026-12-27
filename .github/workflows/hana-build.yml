@@ -69,6 +69,29 @@ jobs:
         if: ${{ !inputs.publish }}
         run: cd HanaRefresh && cargo test -- --include-ignored --nocapture
 
+      # 8163 이 답이 없을 때 게임 켜기가 멈추지 않는지(HanaPrepare.m 의 answers 를 그대로 떼어 맥에서 돌림).
+      - name: Test port check
+        run: |
+          set -euo pipefail
+          T="$RUNNER_TEMP/answers.m"
+          printf '#import <%s>\n' Foundation/Foundation.h errno.h fcntl.h netdb.h poll.h sys/socket.h unistd.h > "$T"
+          sed -n '/^static BOOL answers(/,/^}/p' Natives/hana/HanaPrepare.m >> "$T"
+          cat >> "$T" <<'EOF'
+          static int check(const char *what, const char *host, const char *port, BOOL want) {
+              NSDate *from = NSDate.date;
+              BOOL got = answers(host, port, 3000);
+              double sec = -from.timeIntervalSinceNow;
+              printf("%s: %s %.2fs\n", what, got ? "open" : "closed", sec);
+              return got == want && sec < 4 ? 0 : 1;
+          }
+          int main(void) {
+              return check("open port", "github.com", "443", YES) + check("refused port", "127.0.0.1", "8163", NO)
+                  + check("no answer", "192.0.2.1", "8163", NO) + check("no such host", "nope.invalid", "8163", NO);
+          }
+          EOF
+          clang -Wall -Werror -fobjc-arc -framework Foundation "$T" -o "$RUNNER_TEMP/answers"
+          "$RUNNER_TEMP/answers"
+
       - name: Build ipa (slimmed = no bundled JRE, sideload entitlements)
         env:
           HANA_LAUNCH_KEY: ${{ secrets.HANA_LAUNCH_KEY }}
