@@ -22,6 +22,8 @@ pub enum AppError {
     #[error("{0}")]
     Auth(String),
     #[error("{0}")]
+    AppleIdNotFound(String),
+    #[error("{0}")]
     Download(String),
     #[error("{0}: {1}")]
     HouseArrest(String, String),
@@ -80,6 +82,8 @@ impl From<Report> for AppError {
                 match err {
                     &SideloadError::AuthWithMessage(code, _) => match code {
                         -20209 => return AppError::AccountLocked(report_str),
+                        // 비밀번호를 보내기 전에 나온다. 없는 이메일이면 이 번호가 온다(12-29 없는 주소로 확인).
+                        -20970 => return AppError::AppleIdNotFound(report_str),
                         _ => {
                             return AppError::Auth(report_str);
                         }

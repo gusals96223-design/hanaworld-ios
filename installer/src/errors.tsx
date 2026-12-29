@@ -5,6 +5,7 @@ export const errorSuggestionKeys = {
   account_locked: ["error.suggestions.account_locked"],
   developer: [],
   auth: ["error.suggestions.auth"],
+  apple_id_not_found: ["error.suggestions.apple_id_not_found"],
   download: ["error.suggestions.download"],
   house_arrest: [
     "error.suggestions.house_arrest",

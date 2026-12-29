@@ -225,6 +225,11 @@
         "Don't panic! This usually occurs after multiple failed login attempts, but it is completely harmless.",
         "Visit ((link:https://iforgot.apple.com/)) to unlock your account."
       ],
+      "apple_id_not_found": [
+        "No Apple Account was found for this email. Check it for typos first.",
+        "On your iPhone, open Settings and tap your name to see your Apple Account email. Enter exactly that email.",
+        "If the email matches and this still appears, stop retrying and send us the copied error. Repeated attempts can lock your account."
+      ],
       "auth": [
         "Make sure your credentials are correct and try again, even if they were correct.",
         "If the issue persists, try using another Apple ID.",
