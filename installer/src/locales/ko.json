@@ -87,11 +87,11 @@
   "device": {
     "title": "기기",
     "loading_devices": "기기 불러오는 중...",
-    "no_devices_found": "기기가 발견되지 않았습니다.",
+    "no_devices_found": "연결된 아이폰을 찾지 못했습니다.",
     "found_device": "기기를 찾았습니다",
     "found_devices": "기기들을 찾았습니다",
     "unable_load_devices_prefix": "기기를 불러오지 못했습니다: ",
-    "no_devices_found_period": "기기가 발견되지 않았습니다.",
+    "no_devices_found_period": "연결된 아이폰을 찾지 못했습니다.\n1. 아이폰을 USB 케이블로 이 컴퓨터에 연결하세요. 충전만 되는 케이블은 안 됩니다.\n2. 아이폰 잠금을 풀고, 물어보면 \"신뢰\"를 누르세요.\n3. 아래 새로고침을 누르세요.",
     "selected": "선택됨",
     "pairing_in_progress_header": "{{device}}와 페어링 중...",
     "pairing_in_progress_hint": "기기의 잠금을 해제한 후 \"신뢰\"를 누르고, 창이 표시되면 기기의 비밀번호를 입력하세요.",
