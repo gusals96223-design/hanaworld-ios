@@ -397,7 +397,8 @@ static void applyOptions(NSString *game) {
         @"key_key.cobblemon.upshiftparty", @"key.keyboard.up", @"key_key.cobblemon.downshiftparty", @"key.keyboard.down",
         @"key_key.cobblemon.throwpartypokemon", @"key.keyboard.r", @"key_key.chat", @"key.keyboard.enter",
         @"resourcePacks", kPacks,
-        @"incompatibleResourcePacks", @"[]", @"overrideWidth", @"0", @"overrideHeight", @"0", @"lastServer", kServer].mutableCopy;
+        @"incompatibleResourcePacks", @"[]", @"overrideWidth", @"0", @"overrideHeight", @"0", @"lastServer", kServer,
+        @"onboardAccessibility", @"false", @"skipMultiplayerWarning", @"true", @"tutorialStep", @"none", @"narrator", @"0"].mutableCopy;
     NSArray *touch = @[@"move1", @"move2", @"move3", @"move4", @"attack", @"block", @"dodge", @"lock"];
     for (NSUInteger i = 0; i < touch.count; i++)
         [forced addObjectsFromArray:@[[@"key_key.hanarealtime.touch_" stringByAppendingString:touch[i]], [NSString stringWithFormat:@"key.keyboard.f%lu", (unsigned long)(13 + i)]]];
@@ -405,6 +406,8 @@ static void applyOptions(NSString *game) {
         if (!o[forced[i]]) [keys addObject:forced[i]];
         o[forced[i]] = forced[i + 1];
     }
+    // version 줄이 없으면 게임이 아주 옛 파일로 보고 전부 버린다 → 영어 첫 화면 + 창 크기 854x480 이라 터치 자리가 3배 밀림(12-31 실기기 확인)
+    if (!o[@"version"]) { [keys insertObject:@"version" atIndex:0]; o[@"version"] = @"3955"; }
     NSMutableString *out = [NSMutableString string];
     for (NSString *k in keys) [out appendFormat:@"%@:%@\n", k, o[k]];
     writeText(path, out);
@@ -824,7 +827,9 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
         progress(@"폰 설정 맞추는 중", 0.9f);
         NSString *setupPath = [game stringByAppendingPathComponent:@"hana/ios-setup.json"];
         NSMutableDictionary *setup = readJSON(setupPath) ?: [NSMutableDictionary dictionary];
-        if ([setup[@"options"] intValue] < 1) {
+        // 영어 첫 화면을 아직 못 넘긴 폰은 설정이 버려진 채라 다시 넣는다(한 번이라도 넘긴 유저의 설정은 그대로 둔다)
+        BOOL stuck = [readText([game stringByAppendingPathComponent:@"options.txt"]) containsString:@"onboardAccessibility:true"];
+        if ([setup[@"options"] intValue] < 1 || stuck) {
             applyOptions(game);
             setup[@"options"] = @1;
         }
