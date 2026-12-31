@@ -130,6 +130,7 @@ add_executable(AngelAuraAmethyst
   installer/ModpackInstallViewController.m
   installer/FabricUtils.m
   hana/HanaPrepare.m
+  hana/HanaOptions.m
   hana/HanaDiscord.m
   hana/HanaHome.m
   hana/HanaHudTouch.m

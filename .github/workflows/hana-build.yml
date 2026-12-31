@@ -1,14 +1,19 @@
 name: HanaWorld iOS build
 
 # 하나월드 아이폰 접속기 빌드. 원판 workflow 는 원작 팀 전용 맥(J316sAP)이라 *.upstream 으로 꺼 둠.
-# 손으로 돌릴 때만 빌드한다. 돌리면 공개 릴리스 b<판 번호> 로 올라가고, 폰 앱이 켜질 때 그 판을 받으라고 묻는다(HanaRefresh.m).
+# 손으로 돌릴 때만 빌드한다. 공개(publish)를 켜고 돌린 것만 릴리스 b<판 번호> 로 올라가고, 폰 앱이 켜질 때 그 판을 받는다(HanaRefresh.m).
+# 되돌리기: 폰은 번호가 더 큰 판만 받는다. ref 에 되돌아갈 판(예: b66)을 적고 공개를 켜 돌리면 그 소스가 새 번호로 나간다.
 on:
   workflow_dispatch:
     inputs:
       publish:
         description: '유저에게 공개(끄면 컴파일만 확인하고 ipa 는 아래 artifact 로만 남음)'
         type: boolean
-        default: true
+        default: false
+      ref:
+        description: '빌드할 소스(되돌릴 때만 옛 판 태그, 예: b66). 비우면 고른 가지'
+        type: string
+        default: ''
 
 permissions:
   contents: write   # 릴리스 올리기
@@ -21,6 +26,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+          ref: ${{ inputs.ref || github.sha }}
+
+      # 되돌릴 옛 판에는 이 시험이 없을 수 있다
+      - name: Test options merge
+        run: if [ -f tests/run.sh ]; then bash tests/run.sh; else echo "이 판에는 시험이 없음"; fi
 
       - uses: actions/setup-java@v4
         with:
@@ -104,5 +114,6 @@ jobs:
           IPA=artifacts/org.angelauramc.amethyst-1.0-ios.ipa
           test -f "$IPA"
           shasum -a 256 "$IPA"
-          gh release create "b$GITHUB_RUN_NUMBER" "$IPA" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
-            --title "하나월드 아이폰 b$GITHUB_RUN_NUMBER" --notes "커밋 $GITHUB_SHA"
+          SRC=$(git rev-parse HEAD)   # ref 로 옛 판을 골랐으면 그 커밋
+          gh release create "b$GITHUB_RUN_NUMBER" "$IPA" -R "$GITHUB_REPOSITORY" --target "$SRC" --latest \
+            --title "하나월드 아이폰 b$GITHUB_RUN_NUMBER" --notes "커밋 $SRC"

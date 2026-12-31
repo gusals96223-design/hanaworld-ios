@@ -2,6 +2,7 @@
 #import "SceneDelegate.h"
 #import "ios_uikit_bridge.h"
 #import "utils.h"
+#import "hana/HanaPrepare.h"
 
 // SurfaceViewController
 extern dispatch_group_t fatalExitGroup;
@@ -25,6 +26,7 @@ extern dispatch_group_t fatalExitGroup;
 }
 
 - (void)applicationWillTerminate:(UIApplication *)application {
+    HanaMarkEnd(@"quit");
     if (fatalExitGroup != nil) {
         dispatch_group_leave(fatalExitGroup);
         fatalExitGroup = nil;

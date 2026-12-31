@@ -10,9 +10,13 @@
 #import <sys/socket.h>
 #import <unistd.h>
 #import "HanaPrepare.h"
+#import "HanaOptions.h"
 #import "../authenticator/BaseAuthenticator.h"
 #import "../LauncherPreferences.h"
 #import "../PLProfiles.h"
+#import "../environ.h"
+
+extern dispatch_group_t fatalExitGroup;
 
 NSString *const HanaVersionId = @"fabric-loader-0.20.1-1.21.1";
 static NSString *const kProfileName = @"하나월드";
@@ -34,6 +38,11 @@ static NSString *clientVersion(void) {
         v = n > 0 ? [NSString stringWithFormat:@"%ld", (long)n] : @"490000";
     });
     return v;
+}
+// 유저 기록에 붙는 앱 판(b69). 직접 빌드는 b0.
+static NSString *buildTag(void) {
+    NSString *p = [NSBundle.mainBundle pathForResource:@"hana-build" ofType:@"txt"];
+    return [NSString stringWithFormat:@"b%ld", p ? (long)[[NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil] integerValue] : 0L];
 }
 static NSString *userAgent(void) {
     return [NSString stringWithFormat:@"HanaWorldMobile/%@ (PC protocol 7.4.0)", clientVersion()];
@@ -327,26 +336,38 @@ NSString *HanaGameDirectory(void) {
         [PLProfiles resolveKeyForCurrentProfile:@"gameDir"]].stringByStandardizingPath;
 }
 
+void HanaMarkEnd(NSString *why) {
+    // 게임이 안 켜졌거나 이미 튕겨 기록 창이 떠 있으면 유저가 끈 것이 아니다
+    if (!runtimeJavaVMPtr || fatalExitGroup) return;
+    NSString *path = [HanaGameDirectory() stringByAppendingPathComponent:@"hana/user-quit.txt"];
+    if (why) [why writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    else [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+}
+
 static NSString *const kPacks = @"[\"vanilla\",\"fabric\",\"cobblemon:gyaradosjump\",\"cobblemon:regionbiasforms\",\"hana:assets\",\"cobbreeding:pasturefix\",\"hana:bgm\",\"punchy:punchy\"]";
-static const int kDeviceRes = 65;   // 안드로이드 FOLD6 등급 해상도
+// 램 6GB 기기는 안드로이드 6GB 폰과 같은 '호환'(SAFE) 등급. 코어가 이 등급에서만 메모리 절약을 켠다.
+// 12-31 A16 아이패드가 '높음' 등급 + 시야 12 로 힙 1480MB 를 다 채워 멈췄다. 같은 힙의 안드로이드 6GB 폰은 보통 1017MB 를 쓴다.
+static BOOL smallMemory(void) { return NSProcessInfo.processInfo.physicalMemory <= (7ULL << 30); }
 
 // 화면 판·월드 판 나누기(안드로이드 HanaInstaller 52~60행): 코어가 지난 실행에 hana-worldscale.txt 를 남겼으면 화면(하나 UI·글씨)은 100% 로 선명하게,
-// 월드만 65% 로 그린다. 첫 실행은 화면 전체 65%. dppx 를 실제 화면 판 기준으로 줘야 하나 UI 가 1.5배 커지지 않는다(12-14 사용자 "ui 존나큼"). 실행마다.
+// 월드만 65%(램 6GB 기기 45%)로 그린다. 첫 실행은 화면 전체를 그 비율로. dppx 를 실제 화면 판 기준으로 줘야 하나 UI 가 1.5배 커지지 않는다(12-14 사용자 "ui 존나큼"). 실행마다.
 static void applyScreen(NSString *game) {
-    BOOL split = fileSize([game stringByAppendingPathComponent:@"hana-worldscale.txt"]) >= 0 && kDeviceRes < 100;
-    int screen = split ? 100 : kDeviceRes;
+    const int res = smallMemory() ? 45 : 65;   // 안드로이드 SAFE · FOLD6 등급 해상도
+    BOOL split = fileSize([game stringByAppendingPathComponent:@"hana-worldscale.txt"]) >= 0;
+    int screen = split ? 100 : res;
     setPrefObject(@"video.resolution", @(screen));
-    [NSUserDefaults.standardUserDefaults setFloat:split ? kDeviceRes / 100.f : 1.f forKey:@"hana.worldScale"];   // MinecraftOptionUtils.updateMCGuiScale 이 읽음
+    [NSUserDefaults.standardUserDefaults setFloat:split ? res / 100.f : 1.f forKey:@"hana.worldScale"];   // MinecraftOptionUtils.updateMCGuiScale 이 읽음
     NSString *dpPx = [NSString stringWithFormat:@"%.4f", UIScreen.mainScreen.scale * screen / 100.0];
     NSString *args = getPrefObject(@"java.java_args") ?: @"";
     args = [args stringByReplacingOccurrencesOfString:@"-Dhanaworld\\.(mobile|dpPx)\\S*" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, args.length)];
     NSMutableArray *parts = [[[args componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet]
         filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]] mutableCopy];
-    [parts addObject:[NSString stringWithFormat:@"-Dhanaworld.mobile=true -Dhanaworld.mobile.device=FOLD6 -Dhanaworld.mobile.dppx=%@ -Dhanaworld.dpPx=%@", dpPx, dpPx]];
+    [parts addObject:[NSString stringWithFormat:@"-Dhanaworld.mobile=true -Dhanaworld.mobile.device=%@ -Dhanaworld.mobile.version=%@ -Dhanaworld.mobile.dppx=%@ -Dhanaworld.dpPx=%@",
+        smallMemory() ? @"SAFE" : @"FOLD6", buildTag(), dpPx, dpPx]];
     // 창이 열리면 앱 단추가 왼쪽 옆 여백(노치 · 다이내믹 아일랜드) 안쪽 8 에 48 폭으로 선다(hanaArrangeMenuColumn) — 게임이 그만큼 창을 비키게 오른쪽 끝 + 틈 3 을 알려 준다
     CGFloat inset = UIEdgeInsetsFromString(getPrefObject(@"control.control_safe_area") ?: @"").left;
     [parts addObject:[NSString stringWithFormat:@"-Dhanaworld.mobile.rail=%.0f", ceil((inset + 8 + 48 + 3) * dpPx.doubleValue)]];
-    if (split) [parts addObject:[NSString stringWithFormat:@"-Dhanaworld.mobile.worldScale=%.2f", kDeviceRes / 100.0]];
+    if (split) [parts addObject:[NSString stringWithFormat:@"-Dhanaworld.mobile.worldScale=%.2f", res / 100.0]];
     setPrefObject(@"java.java_args", [parts componentsJoinedByString:@" "]);
 }
 
@@ -379,39 +400,8 @@ static void restoreWipedPacks(NSString *game) {
     writeText(path, out);
 }
 
-// options.txt: 안드로이드 '높음' 등급 값(tools/tune_files.py 와 같은 규칙). 처음 한 번만 — 그 뒤 유저가 바꾼 값은 그대로 둔다.
-static void applyOptions(NSString *game) {
-    NSString *path = [game stringByAppendingPathComponent:@"options.txt"];
-    NSMutableArray<NSString *> *keys = [NSMutableArray array];
-    NSMutableDictionary<NSString *, NSString *> *o = [NSMutableDictionary dictionary];
-    for (NSString *line in [readText(path) ?: @"" componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
-        NSRange colon = [line rangeOfString:@":"];
-        if (colon.location == NSNotFound) continue;
-        NSString *k = [line substringToIndex:colon.location];
-        if (!o[k]) [keys addObject:k];
-        o[k] = [line substringFromIndex:colon.location + 1];
-    }
-    NSMutableArray *forced = @[@"renderDistance", @"5", @"simulationDistance", @"5", @"maxFps", @"60", @"graphicsMode", @"0",
-        @"entityShadows", @"false", @"renderClouds", @"\"false\"", @"particles", @"2", @"ao", @"false", @"mipmapLevels", @"0",
-        @"lang", @"ko_kr", @"entityDistanceScaling", @"0.5", @"biomeBlendRadius", @"0", @"guiScale", @"0",
-        @"key_key.cobblemon.upshiftparty", @"key.keyboard.up", @"key_key.cobblemon.downshiftparty", @"key.keyboard.down",
-        @"key_key.cobblemon.throwpartypokemon", @"key.keyboard.r", @"key_key.chat", @"key.keyboard.enter",
-        @"resourcePacks", kPacks,
-        @"incompatibleResourcePacks", @"[]", @"overrideWidth", @"0", @"overrideHeight", @"0", @"lastServer", kServer,
-        @"onboardAccessibility", @"false", @"skipMultiplayerWarning", @"true", @"tutorialStep", @"none", @"narrator", @"0"].mutableCopy;
-    NSArray *touch = @[@"move1", @"move2", @"move3", @"move4", @"attack", @"block", @"dodge", @"lock"];
-    for (NSUInteger i = 0; i < touch.count; i++)
-        [forced addObjectsFromArray:@[[@"key_key.hanarealtime.touch_" stringByAppendingString:touch[i]], [NSString stringWithFormat:@"key.keyboard.f%lu", (unsigned long)(13 + i)]]];
-    for (NSUInteger i = 0; i < forced.count; i += 2) {
-        if (!o[forced[i]]) [keys addObject:forced[i]];
-        o[forced[i]] = forced[i + 1];
-    }
-    // version 줄이 없으면 게임이 아주 옛 파일로 보고 전부 버린다 → 영어 첫 화면 + 창 크기 854x480 이라 터치 자리가 3배 밀림(12-31 실기기 확인)
-    if (!o[@"version"]) { [keys insertObject:@"version" atIndex:0]; o[@"version"] = @"3955"; }
-    NSMutableString *out = [NSMutableString string];
-    for (NSString *k in keys) [out appendFormat:@"%@:%@\n", k, o[k]];
-    writeText(path, out);
-
+// 처음 한 번만 넣는 나머지 설정(하나 성능 · 미니맵 · 자바). 그 뒤 유저가 바꾼 값은 그대로 둔다.
+static void applyFirstRun(NSString *game) {
     // 하나 성능 설정: 포켓몬 원거리 간략화·입자 줄이기(안드로이드 낮춤 값)
     NSString *perfPath = [game stringByAppendingPathComponent:@"config/hana-perf.properties"];
     NSDictionary *low = @{@"pokemon.lod.near": @"8", @"pokemon.lod.far": @"24", @"pokemon.lod.far-every": @"20", @"cosmetic.fx-distance": @"12",
@@ -449,8 +439,7 @@ static void applyOptions(NSString *game) {
     if (![env containsString:@"HANA_REFRESH_HZ="])
         setPrefObject(@"java.env_variables", [[env stringByAppendingString:@" HANA_REFRESH_HZ=60"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
     setPrefObject(@"java.auto_ram", @NO);
-    // 램 8GB 폰(16 Pro 등)은 3 GB, 6GB 폰은 안드로이드 Note20 등급처럼 2 GB(3 GB 는 iOS 메모리 한도에 닿을 수 있음, 실기기 미확인)
-    setPrefObject(@"java.allocated_memory", NSProcessInfo.processInfo.physicalMemory > (7ULL << 30) ? @3072 : @2048);
+    setPrefObject(@"java.allocated_memory", smallMemory() ? @1536 : @3072);
 }
 
 // 12-27 서버 주소가 우리 도메인으로 바뀌었다. 게임은 서버마다의 기록을 주소로 구분하므로, 옛 주소로 남은 서버 목록 칸과
@@ -827,13 +816,23 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
         progress(@"폰 설정 맞추는 중", 0.9f);
         NSString *setupPath = [game stringByAppendingPathComponent:@"hana/ios-setup.json"];
         NSMutableDictionary *setup = readJSON(setupPath) ?: [NSMutableDictionary dictionary];
-        // 1 = 설정이 버려지던 판(12-13~12-31). 영어로 남은 폰은 한 번만 다시 넣는다 — 그 뒤 유저가 고른 언어는 그대로 둔다
+        // 1 = 설정이 버려지던 판(12-13~12-31), 2 = 영어로 남은 폰만 다시 넣은 판(b69), 3 = 손으로 한국어로 바꿔 건너뛴 폰까지.
+        // 버려진 폰은 게임 기본값(시야 12 등)으로 남았으므로 기본값 그대로인 줄만 한 번 낮춘다. 단추 키는 매번 맞춘다.
         int applied = [setup[@"options"] intValue];
-        BOOL english = [readText([game stringByAppendingPathComponent:@"options.txt"]) containsString:@"lang:en_us"];
-        if (applied < 1 || (applied < 2 && english)) {
-            applyOptions(game);
+        NSString *optionsPath = [game stringByAppendingPathComponent:@"options.txt"], *options = readText(optionsPath);
+        if (!options && fileSize(optionsPath) > 0) HANA_FAIL(@"게임 설정 파일(options.txt)을 읽지 못했어요. 앱을 껐다 켠 뒤 다시 눌러 주세요.");
+        BOOL first = applied < 1 || (applied < 2 && [options containsString:@"lang:en_us"]);
+        int distance = smallMemory() ? 3 : 5;
+        if (applied < 3) options = HanaLowerDefaults(options, distance);
+        writeText(optionsPath, HanaMergeOptions(options, distance, smallMemory() ? 30 : 60, kServer, kPacks, first));
+        if (first) applyFirstRun(game);
+        setup[@"options"] = @3;
+        // 이미 깔린 6GB 기기: 힙을 한 번 낮추고, 앞 판이 넣은 시야 5 도 등급 값으로. 그 뒤 유저가 바꾸면 둔다.
+        if (smallMemory() && [setup[@"memory"] intValue] < 1) {
+            setPrefObject(@"java.allocated_memory", @1536);
+            writeText(optionsPath, [readText(optionsPath) stringByReplacingOccurrencesOfString:@"\nrenderDistance:5\n" withString:@"\nrenderDistance:3\n"]);
+            setup[@"memory"] = @1;
         }
-        setup[@"options"] = @2;
         // 발열: 화면 갱신 60Hz(게임 maxFps 60 과 맞춤). 처음 한 번만. 화면 배율은 applyScreen 이 실행마다.
         if ([setup[@"video"] intValue] < 1) {
             setPrefObject(@"video.max_framerate", @NO);

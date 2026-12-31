@@ -250,6 +250,16 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
     }
     margv[++margc] = "-Xms128M";
     margv[++margc] = [NSString stringWithFormat:@"-Xmx%dM", allocmem].UTF8String;
+    // 하나월드: 힙이 작은 기기(램 6GB)만 안드로이드 HanaRuntimeTuning.arguments 와 같은 절약 옵션. 까닭과 잰 값은 그 파일 주석에.
+    if (!launchJar && allocmem <= 1536) {
+        margv[++margc] = "-XX:+UseStringDeduplication";
+        margv[++margc] = "-XX:SweeperThreshold=50";
+        margv[++margc] = "-XX:MaxNewSize=256M";
+        margv[++margc] = "-XX:-G1UseAdaptiveIHOP";
+        margv[++margc] = "-XX:InitiatingHeapOccupancyPercent=85";
+        margv[++margc] = "-Dmax.bg.threads=1";
+        margv[++margc] = "-Djava.util.concurrent.ForkJoinPool.common.parallelism=1";
+    }
     margv[++margc] = [NSString stringWithFormat:@"-Djava.library.path=%@/Frameworks", NSBundle.mainBundle.bundlePath].UTF8String;
     margv[++margc] = [NSString stringWithFormat:@"-Duser.dir=%@", gameDir].UTF8String;
     margv[++margc] = [NSString stringWithFormat:@"-Duser.home=%s", getenv("AME_HOME")].UTF8String;

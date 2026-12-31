@@ -4,6 +4,7 @@
 #import "PLProfiles.h"
 #import "SurfaceViewController.h"
 #import "utils.h"
+#import "hana/HanaPrepare.h"
 
 @implementation SurfaceViewController(Navigation)
 
@@ -115,6 +116,7 @@ static CGPoint lastCenterPoint;
             self.rootView.center = CGPointMake(self.rootView.bounds.size.width/-2, self.rootView.center.y);
             self.menuView.frame = CGRectMake(self.view.frame.size.width, 0, 0, 0);
         } completion:^(BOOL finished) {
+            HanaMarkEnd(@"quit");
             if (fatalExitGroup == nil) {
                 exit(0);
             } else {
