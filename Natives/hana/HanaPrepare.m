@@ -827,12 +827,13 @@ NSString *HanaPrepare(void (^progress)(NSString *text, float fraction)) {
         progress(@"폰 설정 맞추는 중", 0.9f);
         NSString *setupPath = [game stringByAppendingPathComponent:@"hana/ios-setup.json"];
         NSMutableDictionary *setup = readJSON(setupPath) ?: [NSMutableDictionary dictionary];
-        // 영어 첫 화면을 아직 못 넘긴 폰은 설정이 버려진 채라 다시 넣는다(한 번이라도 넘긴 유저의 설정은 그대로 둔다)
-        BOOL stuck = [readText([game stringByAppendingPathComponent:@"options.txt"]) containsString:@"onboardAccessibility:true"];
-        if ([setup[@"options"] intValue] < 1 || stuck) {
+        // 1 = 설정이 버려지던 판(12-13~12-31). 영어로 남은 폰은 한 번만 다시 넣는다 — 그 뒤 유저가 고른 언어는 그대로 둔다
+        int applied = [setup[@"options"] intValue];
+        BOOL english = [readText([game stringByAppendingPathComponent:@"options.txt"]) containsString:@"lang:en_us"];
+        if (applied < 1 || (applied < 2 && english)) {
             applyOptions(game);
-            setup[@"options"] = @1;
         }
+        setup[@"options"] = @2;
         // 발열: 화면 갱신 60Hz(게임 maxFps 60 과 맞춤). 처음 한 번만. 화면 배율은 applyScreen 이 실행마다.
         if ([setup[@"video"] intValue] < 1) {
             setPrefObject(@"video.max_framerate", @NO);
