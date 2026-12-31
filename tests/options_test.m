@@ -29,6 +29,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     for (NSString *line in @[@"renderDistance:5", @"particles:2", @"ao:false", @"biomeBlendRadius:4", @"maxFps:120", @"lang:ko_kr"])
         check(has(low, line), [@"기본값 낮추기 / " stringByAppendingString:line]);
     check(has(HanaLowerDefaults(@"renderDistance:8\n", 5), @"renderDistance:8"), @"유저가 고른 시야는 둔다");
+    check(has(HanaLowerDefaults(@"chatVisibility:2\n", 5), @"chatVisibility:0"), @"대화 숨김을 되돌림");
     check(HanaLowerDefaults(nil, 5).length == 0, @"파일이 없는 새 폰");
     printf("%s\n", failed ? "실패" : "모두 통과");
     return failed ? 1 : 0;

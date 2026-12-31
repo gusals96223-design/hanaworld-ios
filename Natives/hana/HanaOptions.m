@@ -49,11 +49,12 @@ NSString *HanaMergeOptions(NSString *saved, int distance, int fps, NSString *ser
 NSString *HanaLowerDefaults(NSString *text, int distance) {
     NSMutableArray<NSString *> *keys = [NSMutableArray array];
     NSMutableDictionary<NSString *, NSString *> *o = parse(text ?: @"", keys);
-    // 이름, 게임 1.21.1 기본값, 낮춘 값
+    // 이름, 게임 1.21.1 기본값, 낮춘 값. 마지막 줄은 대화 '숨김' → '표시': 숨김이면 서버가 명령까지 버려 스폰·탐험이 안 된다(터치가 밀리던 판에서 잘못 눌린 폰, 12-31)
     NSArray<NSArray<NSString *> *> *moves = @[@[@"renderDistance", @"12", @(distance).stringValue], @[@"simulationDistance", @"12", @"5"],
         @[@"graphicsMode", @"1", @"0"], @[@"entityShadows", @"true", @"false"], @[@"renderClouds", @"\"true\"", @"\"false\""],
         @[@"particles", @"0", @"2"], @[@"ao", @"true", @"false"], @[@"mipmapLevels", @"4", @"0"],
-        @[@"entityDistanceScaling", @"1.0", @"0.5"], @[@"biomeBlendRadius", @"2", @"0"]];
+        @[@"entityDistanceScaling", @"1.0", @"0.5"], @[@"biomeBlendRadius", @"2", @"0"],
+        @[@"chatVisibility", @"2", @"0"]];
     for (NSArray<NSString *> *m in moves) if ([o[m[0]] isEqualToString:m[1]]) o[m[0]] = m[2];
     return join(o, keys);
 }
