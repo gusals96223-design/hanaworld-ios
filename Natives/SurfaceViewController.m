@@ -663,10 +663,10 @@ static CFTimeInterval hanaImePulseAt;
     if (!isGrabbing) {
         screenScale *= resolutionScale;
         if (virtualMouseEnabled) {
-            if (event == ACTION_MOVE) {
-                virtualMouseFrame.origin.x += (location.x - lastVirtualMousePoint.x) * self.mouseSpeed;
-                virtualMouseFrame.origin.y += (location.y - lastVirtualMousePoint.y) * self.mouseSpeed;
-            } else if (event == ACTION_MOVE_MOTION) {
+            if (event != ACTION_MOVE_MOTION) {
+                // 12-31 유저 "+ 누르고 메뉴 누르려면 터치가 안 돼요": 마우스가 켜져 있어도 손가락 댄 자리가 눌린다. 화살표는 손가락을 따라간다.
+                virtualMouseFrame.origin = location;
+            } else {
                 event = ACTION_MOVE;
                 virtualMouseFrame.origin.x += location.x * self.mouseSpeed;
                 virtualMouseFrame.origin.y += location.y * self.mouseSpeed;
@@ -704,12 +704,12 @@ static CFTimeInterval hanaImePulseAt;
 
 // 12-14 유저 "포켓몬 낚싯대에 미끼를 넣으려는데 우클릭이 안 돼서 안 넣어져요" — 안드로이드 하나 앱 HanaLongPress(bait1214 c8b1006)와 같은 규칙.
 // 칸 화면(코어 화면 종류 screen)에서 한 손가락: 0.4초 가만히 = 우클릭 한 번(미끼 넣기·빼기, 반 집기, 한 개 놓기), 5pt 넘게 끌기 = 왼쪽 누름(나눠 놓기).
-// 원래 아이폰은 꾹 누르기가 왼쪽 누름이라 우클릭 길이 없었다. 하나 화면(hana, 자기 꾹 누르기)·대전·메뉴·옛 코어·가상 마우스는 그대로.
+// 원래 아이폰은 꾹 누르기가 왼쪽 누름이라 우클릭 길이 없었다. 하나 화면(hana, 자기 꾹 누르기)·대전·메뉴·옛 코어는 그대로.
 static BOOL hanaSlotScreen, hanaRightSent, hanaLeftDrag, hanaLongPressSlot;
 static CGPoint hanaDownPoint;
 
 - (BOOL)hanaSlotGestures {
-    return hanaSlotScreen && !isGrabbing && !virtualMouseEnabled && self.enableMouseGestures && currentHotbarSlot == -1;
+    return hanaSlotScreen && !isGrabbing && self.enableMouseGestures && currentHotbarSlot == -1;
 }
 
 - (void)sendTouchEvent:(UITouch *)touchEvent withUIEvent:(UIEvent *)uievent withEvent:(int)event
