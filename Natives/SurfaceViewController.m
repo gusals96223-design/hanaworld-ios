@@ -195,7 +195,7 @@ static GameSurfaceView* pojavWindow;
     [self.touchView addGestureRecognizer:self.scrollPanGesture];
 
     // Virtual mouse
-    virtualMouseEnabled = getPrefBool(@"control.virtmouse_enable");
+    virtualMouseEnabled = GCController.controllers.count > 0;
     virtualMouseFrame = CGRectMake(self.view.frame.size.width / 2, self.view.frame.size.height / 2, 18, 27);
     self.mousePointerView = [[UIImageView alloc] initWithFrame:virtualMouseFrame];
     self.mousePointerView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleRightMargin |UIViewAutoresizingFlexibleBottomMargin;
@@ -344,7 +344,7 @@ static GameSurfaceView* pojavWindow;
 
     self.mouseSpeed = getPrefFloat(@"control.mouse_speed") / 100.0;
 
-    virtualMouseEnabled = getPrefBool(@"control.virtmouse_enable");
+    virtualMouseEnabled = GCController.controllers.count > 0;
     self.mousePointerView.hidden = isGrabbing || !virtualMouseEnabled;
 
     // Update virtual mouse scale

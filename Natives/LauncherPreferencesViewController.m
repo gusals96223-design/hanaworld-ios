@@ -284,11 +284,6 @@
                 @"min": @(25),
                 @"max": @(300)
             },
-            @{@"key": @"virtmouse_enable",
-                @"hasDetail": @YES,
-                @"icon": @"cursorarrow.rays",
-                @"type": self.typeSwitch
-            },
             @{@"key": @"gyroscope_enable",
                 @"hasDetail": @YES,
                 @"icon": @"gyroscope",

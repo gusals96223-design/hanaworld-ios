@@ -31,6 +31,11 @@
         showDialog(localize(@"Error", nil), [NSString stringWithFormat:@"Could not open %@: %@", controlFilePath, [self.layoutDictionary[@"NSErrorObject"] localizedDescription]]);
         return;
     }
+    // 12-31 사용자 "마우스 모드가 굳이 필요해?": 가상 마우스 단추(-5)는 배치에 있어도 만들지 않는다.
+    // hana/controls.json 에서 지우면 파일 해시가 바뀌어 유저가 고친 배치가 기본으로 되돌아가므로(HanaPrepare installControls) 읽을 때 뺀다.
+    [(NSMutableArray *)self.layoutDictionary[@"mControlDataList"] filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *button, NSDictionary *bindings) {
+        return [[button[@"keycodes"] firstObject] intValue] != SPECIALBTN_VIRTUALMOUSE;
+    }]];
     [self loadControlLayout:self.layoutDictionary];
 }
 
