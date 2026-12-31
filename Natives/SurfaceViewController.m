@@ -703,13 +703,15 @@ static CFTimeInterval hanaImePulseAt;
 }
 
 // 12-14 유저 "포켓몬 낚싯대에 미끼를 넣으려는데 우클릭이 안 돼서 안 넣어져요" — 안드로이드 하나 앱 HanaLongPress(bait1214 c8b1006)와 같은 규칙.
-// 칸 화면(코어 화면 종류 screen)에서 한 손가락: 0.4초 가만히 = 우클릭 한 번(미끼 넣기·빼기, 반 집기, 한 개 놓기), 5pt 넘게 끌기 = 왼쪽 누름(나눠 놓기).
+// 칸 화면(코어 화면 종류 screen)에서 한 손가락: 0.4초 가만히 = 우클릭 한 번(미끼 넣기·빼기, 반 집기, 한 개 놓기), 10pt 넘게 끌기 = 왼쪽 누름(나눠 놓기).
 // 원래 아이폰은 꾹 누르기가 왼쪽 누름이라 우클릭 길이 없었다. 하나 화면(hana, 자기 꾹 누르기)·대전·메뉴·옛 코어는 그대로.
-static BOOL hanaSlotScreen, hanaRightSent, hanaLeftDrag, hanaLongPressSlot;
+static BOOL hanaSlotScreen, hanaWindowTouch, hanaRightSent, hanaLeftDrag, hanaLongPressSlot;
 static CGPoint hanaDownPoint;
 
-- (BOOL)hanaSlotGestures {
-    return hanaSlotScreen && !isGrabbing && self.enableMouseGestures && currentHotbarSlot == -1;
+// 12-31 사용자 "버튼 활성화 식으로": 끌기 = 왼쪽 누름을 칸 화면만이 아니라 모든 창에서 보낸다(안드로이드 InGUIEventProcessor 와 같음 — 톡인지 목록 넘기기인지는 코어 MobileTouchScroll 이 정한다).
+// 게임 중에 댄 손가락(시점 돌리기)은 그사이 창이 열려도 누름이 되지 않는다(hanaWindowTouch).
+- (BOOL)hanaWindowGestures {
+    return hanaWindowTouch && !isGrabbing && self.enableMouseGestures && currentHotbarSlot == -1;
 }
 
 - (void)sendTouchEvent:(UITouch *)touchEvent withUIEvent:(UIEvent *)uievent withEvent:(int)event
@@ -722,6 +724,7 @@ static CGPoint hanaDownPoint;
             case ACTION_DOWN:
                 if (touchEvent == self.primaryTouch) {
                     hanaSlotScreen = [HanaScreenKind() isEqualToString:@"screen"];
+                    hanaWindowTouch = !isGrabbing;
                     hanaRightSent = NO;
                     hanaDownPoint = locationInView;
                 }
@@ -736,9 +739,9 @@ static CGPoint hanaDownPoint;
                     self.shouldTriggerClick = NO;
                 }
                 // 우클릭이 나간 뒤에는 밀려도 끌기를 시작하지 않는다(방금 나눈 반을 다시 집지 않게). 두 손가락(스크롤)도 아님.
-                if (touchEvent == self.primaryTouch && !hanaLeftDrag && !hanaRightSent && [self hanaSlotGestures]
+                if (touchEvent == self.primaryTouch && !hanaLeftDrag && !hanaRightSent && [self hanaWindowGestures]
                         && uievent.allTouches.count == 1
-                        && hypot(locationInView.x - hanaDownPoint.x, locationInView.y - hanaDownPoint.y) > 5) {
+                        && hypot(locationInView.x - hanaDownPoint.x, locationInView.y - hanaDownPoint.y) > 10) {
                     hanaStartDrag = YES;
                     self.shouldTriggerClick = NO;   // 끌기가 왼쪽 누름을 보내므로 클릭은 또 보내지 않는다
                 }
@@ -777,11 +780,12 @@ static CGPoint hanaDownPoint;
                 locationInView.x -= prevLocationInView.x;
                 locationInView.y -= prevLocationInView.y;
             }
-            [self sendTouchPoint:locationInView withEvent:event];
             if (hanaStartDrag) {
                 hanaLeftDrag = YES;
+                locationInView = hanaDownPoint;   // 처음 닿은 자리를 누른다. 커서는 마지막 값만 가므로 지금 자리는 다음 움직임이 보낸다
                 CallbackBridge_nativeSendMouseButton(GLFW_MOUSE_BUTTON_LEFT, 1, 0);
             }
+            [self sendTouchPoint:locationInView withEvent:event];
         }
     //}
 }
@@ -872,7 +876,7 @@ static CGPoint hanaDownPoint;
         if (currentHotbarSlot == -1) {
             if (!self.enableMouseGestures) return;
             // 밀린 사이 옆 칸으로 넘어가지 않게 처음 닿은 자리를 누른다
-            if (!isGrabbing && !virtualMouseEnabled) [self sendTouchPoint:hanaDownPoint withEvent:ACTION_MOVE];
+            if (hanaWindowTouch && !isGrabbing) [self sendTouchPoint:hanaDownPoint withEvent:ACTION_MOVE];
             CallbackBridge_nativeSendMouseButton(isGrabbing == JNI_TRUE ?
                 GLFW_MOUSE_BUTTON_RIGHT : GLFW_MOUSE_BUTTON_LEFT, 1, 0);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 33 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
@@ -942,10 +946,13 @@ static CGPoint hanaDownPoint;
         currentHotbarSlot = self.enableHotbarGestures ?
             callback_SurfaceViewController_touchHotbar(location.x * screenScale, location.y * screenScale) : -1;
     }
-    // 칸 화면: 꾹 누르기 = 우클릭 한 번(위 hanaSlotScreen 설명). 이미 끌기 중이면 아무것도 안 보내고, 손 뗄 때 왼쪽 떼기도 안 보낸다.
-    if (sender.state == UIGestureRecognizerStateBegan && [self hanaSlotGestures]) {
+    // 칸 화면: 꾹 누르기 = 우클릭 한 번(위 hanaSlotScreen 설명). 다른 창: 왼쪽 누름(떼기는 끌기처럼 touchesEndedGlobal). 이미 끌기 중이면 아무것도 안 보낸다.
+    if (sender.state == UIGestureRecognizerStateBegan && [self hanaWindowGestures]) {
         self.shouldTriggerClick = NO;
-        if (!hanaLeftDrag) {
+        if (!hanaLeftDrag && !hanaSlotScreen) {
+            hanaLeftDrag = YES;
+            CallbackBridge_nativeSendMouseButton(GLFW_MOUSE_BUTTON_LEFT, 1, 0);
+        } else if (!hanaLeftDrag) {
             hanaRightSent = YES;
             CallbackBridge_nativeSendMouseButton(GLFW_MOUSE_BUTTON_RIGHT, 1, 0);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 33 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
