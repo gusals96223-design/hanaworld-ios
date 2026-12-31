@@ -720,13 +720,15 @@ static CGPoint hanaDownPoint;
     //if (touchEvent.view == self.surfaceView) {
         switch (event) {
             case ACTION_DOWN:
-                self.clickRange = CGRectMake(locationInView.x - 2, locationInView.y - 2, 5, 5);
-                self.shouldTriggerClick = YES;
                 if (touchEvent == self.primaryTouch) {
                     hanaSlotScreen = [HanaScreenKind() isEqualToString:@"screen"];
                     hanaRightSent = NO;
                     hanaDownPoint = locationInView;
                 }
+                // 12-31 유저 "터치가 또 안 먹힙니다": 손가락이 2pt 만 밀려도 클릭을 버리던 것 — 창에서는 10pt 까지 봐준다. 게임 중에는 시점 돌리기가 클릭이 되지 않게 그대로.
+                self.clickRange = isGrabbing ? CGRectMake(locationInView.x - 2, locationInView.y - 2, 5, 5)
+                    : CGRectMake(locationInView.x - 10, locationInView.y - 10, 20, 20);
+                self.shouldTriggerClick = YES;
                 break;
 
             case ACTION_MOVE:
@@ -738,6 +740,7 @@ static CGPoint hanaDownPoint;
                         && uievent.allTouches.count == 1
                         && hypot(locationInView.x - hanaDownPoint.x, locationInView.y - hanaDownPoint.y) > 5) {
                     hanaStartDrag = YES;
+                    self.shouldTriggerClick = NO;   // 끌기가 왼쪽 누름을 보내므로 클릭은 또 보내지 않는다
                 }
                 break;
         }
@@ -868,6 +871,8 @@ static CGPoint hanaDownPoint;
     if (sender.state == UIGestureRecognizerStateRecognized) {
         if (currentHotbarSlot == -1) {
             if (!self.enableMouseGestures) return;
+            // 밀린 사이 옆 칸으로 넘어가지 않게 처음 닿은 자리를 누른다
+            if (!isGrabbing && !virtualMouseEnabled) [self sendTouchPoint:hanaDownPoint withEvent:ACTION_MOVE];
             CallbackBridge_nativeSendMouseButton(isGrabbing == JNI_TRUE ?
                 GLFW_MOUSE_BUTTON_RIGHT : GLFW_MOUSE_BUTTON_LEFT, 1, 0);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 33 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
