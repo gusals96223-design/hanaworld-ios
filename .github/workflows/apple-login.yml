@@ -1,0 +1,34 @@
+name: Apple login check
+
+# 애플이 아이폰 앱·설치기의 로그인 머리말을 막았는지 세 시간마다 보고, 막혔으면 원작의 새 값을 시험해 apple-login/headers.json 을 고친다.
+# 앱과 설치기는 로그인할 때 main 의 그 파일을 읽으므로 새 판을 내지 않아도 된다. 스스로 못 고치면 실패로 끝나 깃허브가 메일로 알린다.
+on:
+  schedule:
+    - cron: '23 */3 * * *'   # 기본 가지(main)에 있을 때만 돈다
+  workflow_dispatch:
+  push:
+    paths: [apple-login/**, .github/workflows/apple-login.yml]
+
+permissions:
+  contents: write   # headers.json 커밋
+
+concurrency: apple-login
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node apple-login/check.mjs
+      - name: Commit new headers
+        run: |
+          set -euo pipefail
+          git diff --quiet -- apple-login/headers.json && exit 0
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git commit -m "애플 로그인 값 자동 갱신(애플이 앞 값을 막음)" -- apple-login/headers.json
+          git push

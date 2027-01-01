@@ -520,5 +520,11 @@ mod tests {
         let res: serde_json::Value = serde_json::from_str(&out).unwrap();
         // "auth" = 애플이 앱은 받아들이고 계정만 거절. "blocked" 면 앱이 막힌 것, "login" 이면 인터넷·anisette 문제.
         assert_eq!(res["step"], "auth", "{out}");
+
+        // 깃허브의 최신 값을 못 읽어도 로그인은 되므로 따로 본다.
+        use isideload::auth::grandslam::{GrandSlam, latest_login_headers};
+        let client = GrandSlam::build_reqwest_client(false, None).unwrap();
+        let latest = tokio::runtime::Runtime::new().unwrap().block_on(latest_login_headers(&client));
+        assert!(!latest.is_empty(), "apple-login/headers.json 을 못 읽음");
     }
 }

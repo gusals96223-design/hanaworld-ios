@@ -6,7 +6,7 @@ use plist_macro::pretty_print_dictionary;
 use reqwest::Certificate;
 use reqwest::{
     ClientBuilder,
-    header::{HeaderMap, HeaderValue},
+    header::{HeaderMap, HeaderName, HeaderValue},
 };
 use reqwest_middleware::ClientBuilder as MwClientBuilder;
 use rootcause::prelude::*;
@@ -19,9 +19,47 @@ use crate::{SideloadError, anisette::AnisetteClientInfo, util::plist::PlistDataE
 
 const URL_BAG: &str = "https://gsa.apple.com/grandslam/GsService2/lookup";
 
+// 하나월드: 애플이 로그인 머리말 검사를 바꾸면 새 판 없이 이 파일만 고친다(.github/workflows/apple-login.yml 이 시험하고 고침).
+// 못 받으면 만들 때 넣은 값을 쓴다.
+const LOGIN_HEADERS_URL: &str =
+    "https://raw.githubusercontent.com/gusals96223-design/hanaworld-ios/main/apple-login/headers.json";
+const LOGIN_HEADERS: &str = include_str!("../../../../apple-login/headers.json");
+
+/// 애플 앱 신분 머리말만 받아들인다. apple-login/check.mjs 의 ok 와 같은 규칙.
+fn parse_login_headers(json: &str) -> HeaderMap {
+    serde_json::from_str::<std::collections::HashMap<String, String>>(json)
+        .unwrap_or_default()
+        .iter()
+        .filter(|(k, v)| {
+            let k = k.to_ascii_lowercase();
+            (k.starts_with("x-apple-") || k.starts_with("x-xcode-")) && (1..=64).contains(&v.len())
+        })
+        .filter_map(|(k, v)| Some((k.parse::<HeaderName>().ok()?, v.parse::<HeaderValue>().ok()?)))
+        .collect()
+}
+
+/// 지금 main 에 있는 값. 못 읽으면 비어 있다.
+pub async fn latest_login_headers(client: &reqwest_middleware::ClientWithMiddleware) -> HeaderMap {
+    let json = async {
+        let resp = client
+            .get(LOGIN_HEADERS_URL)
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .ok()?;
+        resp.error_for_status().ok()?.text().await.ok()
+    };
+    let headers = parse_login_headers(&json.await.unwrap_or_default());
+    if headers.is_empty() {
+        warn!("Could not read the latest login headers, using the built-in ones");
+    }
+    headers
+}
+
 pub struct GrandSlam {
     pub client: reqwest_middleware::ClientWithMiddleware,
     pub client_info: AnisetteClientInfo,
+    login_headers: HeaderMap,
     url_bag: Dictionary,
 }
 
@@ -37,11 +75,14 @@ impl GrandSlam {
     ) -> Result<Self, Report> {
         let client =
             Self::build_reqwest_client(debug, proxy_url).context("Failed to build HTTP client")?;
-        let base_headers = Self::base_headers(&client_info, false)?;
+        let mut login_headers = parse_login_headers(LOGIN_HEADERS);
+        login_headers.extend(latest_login_headers(&client).await);
+        let base_headers = Self::base_headers(&client_info, &login_headers, false)?;
         let url_bag = Self::fetch_url_bag(&client, base_headers).await?;
         Ok(Self {
             client,
             client_info,
+            login_headers,
             url_bag,
         })
     }
@@ -85,7 +126,7 @@ impl GrandSlam {
         let builder = self
             .client
             .get(url)
-            .headers(Self::base_headers(&self.client_info, false)?);
+            .headers(Self::base_headers(&self.client_info, &self.login_headers, false)?);
 
         Ok(builder)
     }
@@ -94,7 +135,7 @@ impl GrandSlam {
         let builder = self
             .client
             .get(url)
-            .headers(Self::base_headers(&self.client_info, true)?);
+            .headers(Self::base_headers(&self.client_info, &self.login_headers, true)?);
 
         Ok(builder)
     }
@@ -103,7 +144,7 @@ impl GrandSlam {
         let builder = self
             .client
             .put(url)
-            .headers(Self::base_headers(&self.client_info, true)?);
+            .headers(Self::base_headers(&self.client_info, &self.login_headers, true)?);
 
         Ok(builder)
     }
@@ -112,7 +153,7 @@ impl GrandSlam {
         let builder = self
             .client
             .post(url)
-            .headers(Self::base_headers(&self.client_info, false)?);
+            .headers(Self::base_headers(&self.client_info, &self.login_headers, false)?);
 
         Ok(builder)
     }
@@ -121,7 +162,7 @@ impl GrandSlam {
         let builder = self
             .client
             .post(url)
-            .headers(Self::base_headers(&self.client_info, true)?);
+            .headers(Self::base_headers(&self.client_info, &self.login_headers, true)?);
 
         Ok(builder)
     }
@@ -130,7 +171,7 @@ impl GrandSlam {
         let builder = self
             .client
             .patch(url)
-            .headers(Self::base_headers(&self.client_info, false)?);
+            .headers(Self::base_headers(&self.client_info, &self.login_headers, false)?);
 
         Ok(builder)
     }
@@ -199,6 +240,7 @@ impl GrandSlam {
 
     fn base_headers(
         client_info: &AnisetteClientInfo,
+        login_headers: &HeaderMap,
         sms: bool,
     ) -> Result<reqwest::header::HeaderMap, Report> {
         let mut headers = reqwest::header::HeaderMap::new();
@@ -217,22 +259,7 @@ impl GrandSlam {
             "User-Agent",
             HeaderValue::from_str(&client_info.user_agent)?,
         );
-        // 하나월드: 원작 1.0.4 의 고침. 앱 이름이 없거나(12-25~) 일련번호가 0 뿐이면(2027-01-01~) 애플이 -20970 으로 거절한다.
-        headers.insert("X-Apple-Client-App-Name", HeaderValue::from_static("isideload"));
-        headers.insert(
-            "X-Apple-I-Client-Bundle-Id",
-            HeaderValue::from_static("me.nabdev.isideload"),
-        );
-        headers.insert(
-            "X-Xcode-Version",
-            HeaderValue::from_static("27.0 (27A5218g)"),
-        );
-        headers.insert(
-            "X-Apple-App-Info",
-            HeaderValue::from_static("com.apple.gs.xcode.auth"),
-        );
-        // 하나월드: 원작 1.0.4 의 고침(-29004 · -20970).
-        headers.insert("X-Apple-I-SRL-NO", HeaderValue::from_static("C02000010000"));
+        headers.extend(login_headers.clone());
         headers.insert(
             reqwest::header::CONNECTION,
             HeaderValue::from_static("close"),
@@ -294,5 +321,24 @@ impl GrandSlamErrorChecker for Dictionary {
         }
 
         Ok(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_apple_identity_headers_are_taken() {
+        let mut h = parse_login_headers(LOGIN_HEADERS);
+        assert_eq!(h.len(), 5);
+        let long = "a".repeat(65);
+        h.extend(parse_login_headers(&format!(
+            r#"{{"X-Apple-I-SRL-NO":"NEW","x-apple-new":"1","Host":"evil","Cookie":"c","X-Apple-Long":"{long}","X-Apple-Bad":"a\nb"}}"#
+        )));
+        assert_eq!(h["X-Apple-I-SRL-NO"], "NEW");
+        assert_eq!(h["X-Apple-New"], "1");
+        assert_eq!(h.len(), 6);
+        assert!(parse_login_headers("404: Not Found").is_empty());
     }
 }
