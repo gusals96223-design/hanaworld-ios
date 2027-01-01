@@ -18,6 +18,7 @@ static NSString *const kExpiresKey = @"HanaRefreshExpires";
 static NSString *const kAskedKey = @"HanaRefreshAsked";
 static NSString *const kAutoTriedKey = @"HanaRefreshAutoTried"; // 묻지 않고 설치를 시작해 본 마지막 판
 static BOOL running;
+static BOOL quiet; // 앱이 켤 때 알아서 시작한 연장(버튼을 누른 것이 아님)
 // 앱 새 판은 이 공개 저장소의 릴리스(태그 b<CI 판 번호>)에서 받는다. CI(hana-build.yml)가 올린다.
 static NSString *const kRepo = @"gusals96223-design/hanaworld-ios";
 static NSString *const kIpaName = @"org.angelauramc.amethyst-1.0-ios.ipa";
@@ -263,6 +264,13 @@ static char *askCode(void *ctx, const char *paramsJSON) {
     return !exp || [exp timeIntervalSinceNow] <= 3 * 86400;
 }
 
+// 켤 때 알아서 하는 연장. 3일 아래면 꼭 하고, 아직 넉넉하면 지난 연장에서 12시간이 지났을 때 아무것도 묻지 않고 할 수 있을 때만 한다.
+// 3일 기준만 두면 주말에만 켜는 사람은 한 번도 안 걸리고 끝나 PC 로 다시 깔아야 한다.
++ (void)autoRenew {
+    if (self.expiringSoon || ([self.expiryDate timeIntervalSinceNow] <= 6.5 * 86400 && self.launcherIdle && self.savedAccount
+        && !HanaBuiltInJIT.unavailableReason && HanaBuiltInJIT.wifiUp && HanaBuiltInJIT.tunnelUp)) [self start:0];
+}
+
 // 첫 화면에 아무 창도 없고 게임 준비 중도 아닐 때만 YES. 게임이 켜지면 rootViewController 가 게임 화면으로 바뀐다.
 + (BOOL)launcherIdle {
     UISplitViewController *root = (id)UIWindow.mainWindow.rootViewController;
@@ -275,6 +283,7 @@ static char *askCode(void *ctx, const char *paramsJSON) {
 // 애플 계정이 저장된 폰은 묻지 않고 다 받는 대로 설치한다(12-25 사용자 "자동 업데이트 되게"). 그사이 게임을 시작했으면 다음에 켤 때 설치한다.
 // 같은 판을 해 봤는데도 옛 판이면 실패한 것이라, 켤 때마다 되풀이하지 않고 묻는다.
 + (void)checkUpdateManual:(BOOL)manual {
+    quiet = !manual;
     [self latestBuild:^(NSInteger latest) {
         NSInteger mine = self.myBuild;
         if (mine > 0 && latest > mine) {
@@ -283,7 +292,7 @@ static char *askCode(void *ctx, const char *paramsJSON) {
                 [self prefetch:latest then:^(NSString *err) {
                     if (!self.launcherIdle) return;
                     if (!err) { [prefs setInteger:latest forKey:kAutoTriedKey]; [self start:latest]; }
-                    else if (self.expiringSoon) [self start:0];
+                    else [self autoRenew];
                 }];
                 return;
             }
@@ -295,7 +304,7 @@ static char *askCode(void *ctx, const char *paramsJSON) {
             UIAlertController *a = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"새 버전이 나왔어요 (b%ld → b%ld)", (long)mine, (long)latest]
                 message:msg preferredStyle:UIAlertControllerStyleAlert];
             [a addAction:[UIAlertAction actionWithTitle:@"나중에" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) {
-                if (manual || self.expiringSoon) [self start:0];
+                if (manual) [self start:0]; else [self autoRenew];
             }]];
             [a addAction:[UIAlertAction actionWithTitle:@"새 버전 설치" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
                 [self start:latest];
@@ -303,7 +312,7 @@ static char *askCode(void *ctx, const char *paramsJSON) {
             [topVC() presentViewController:a animated:YES completion:nil];
             return;
         }
-        if (manual || self.expiringSoon) [self start:0];
+        if (manual) [self start:0]; else [self autoRenew];
     }];
 }
 
@@ -311,7 +320,7 @@ static char *askCode(void *ctx, const char *paramsJSON) {
 
 + (void)checkAtLaunch {
     [self setupDownloads];
-    // 처음 켤 때 한 번 애플 계정을 받아 두면, 그 뒤엔 남은 날이 3일 아래로 줄 때마다 켤 때 알아서 연장한다.
+    // 처음 켤 때 한 번 애플 계정을 받아 두면, 그 뒤엔 켤 때 알아서 연장한다(autoRenew).
     if (!self.savedAccount) {
         // 계정을 안 넣었어도 새 판은 켤 때마다 묻는다(받기를 누르면 그때 계정을 묻는다). 기간 연장만은 처음 한 번만 묻는다.
         if ([NSUserDefaults.standardUserDefaults boolForKey:kAskedKey]) {
@@ -448,11 +457,14 @@ static char *askCode(void *ctx, const char *paramsJSON) {
     if ([res[@"ok"] boolValue]) {
         NSDate *exp = [NSDate dateWithTimeIntervalSince1970:[res[@"expires"] doubleValue]];
         [NSUserDefaults.standardUserDefaults setObject:exp forKey:kExpiresKey];
-        [self alert:@"연장 완료" message:[NSString stringWithFormat:@"%@까지 앱을 쓸 수 있어요.\n남은 날이 3일 아래로 줄면 앱을 켤 때 또 알아서 연장해요.", [self dayText:exp]]];
+        if (quiet) return; // 알아서 한 연장은 누를 것 없이 창만 닫힌다
+        [self alert:@"연장 완료" message:[NSString stringWithFormat:@"%@까지 앱을 쓸 수 있어요.\n앞으로는 앱을 켤 때 알아서 연장해요.", [self dayText:exp]]];
         return;
     }
     NSString *step = res[@"step"], *err = res[@"error"] ?: @"";
     if ([step isEqualToString:@"cancel"]) return;
+    // 아직 넉넉하면 다음에 켤 때 다시 한다. 비밀번호가 틀린 것만은 바로 알린다(켤 때마다 틀리면 애플 계정이 잠긴다).
+    if (quiet && !updated && !self.expiringSoon && ![step isEqualToString:@"auth"]) return;
     // 사용자가 화면 글을 그대로 알려 줄 수 있게 원인 한 줄을 붙인다.
     NSString *detail = [NSString stringWithFormat:@"\n\n(%@: %@)", step ?: @"?", err.length > 160 ? [err substringToIndex:160] : err];
     if ([step isEqualToString:@"auth"]) {

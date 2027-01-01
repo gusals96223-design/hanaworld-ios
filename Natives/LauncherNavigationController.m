@@ -48,7 +48,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    static dispatch_once_t once; // 앱 켤 때 한 번: 7일 기간이 3일 아래로 남았으면 알아서 연장
+    static dispatch_once_t once; // 앱 켤 때 한 번: 7일 기간을 알아서 연장
     dispatch_once(&once, ^{ [HanaRefresh checkAtLaunch]; });
 }
 
