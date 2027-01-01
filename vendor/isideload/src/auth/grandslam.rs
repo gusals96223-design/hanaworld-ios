@@ -217,11 +217,11 @@ impl GrandSlam {
             "User-Agent",
             HeaderValue::from_str(&client_info.user_agent)?,
         );
-        // 하나월드: 원작 1.0.2 의 고침. 12-25 부터 애플이 앱 이름 없는 로그인을 -20970 으로 거절한다.
-        headers.insert("X-Apple-Client-App-Name", HeaderValue::from_static("Xcode"));
+        // 하나월드: 원작 1.0.4 의 고침. 앱 이름이 없거나(12-25~) 일련번호가 0 뿐이면(2027-01-01~) 애플이 -20970 으로 거절한다.
+        headers.insert("X-Apple-Client-App-Name", HeaderValue::from_static("isideload"));
         headers.insert(
             "X-Apple-I-Client-Bundle-Id",
-            HeaderValue::from_static("com.apple.dt.Xcode"),
+            HeaderValue::from_static("me.nabdev.isideload"),
         );
         headers.insert(
             "X-Xcode-Version",
@@ -231,8 +231,8 @@ impl GrandSlam {
             "X-Apple-App-Info",
             HeaderValue::from_static("com.apple.gs.xcode.auth"),
         );
-        // 하나월드: 원작 1.0.1 의 고침(-29004).
-        headers.insert("X-Apple-I-SRL-NO", HeaderValue::from_static("C02000000000"));
+        // 하나월드: 원작 1.0.4 의 고침(-29004 · -20970).
+        headers.insert("X-Apple-I-SRL-NO", HeaderValue::from_static("C02000010000"));
         headers.insert(
             reqwest::header::CONNECTION,
             HeaderValue::from_static("close"),

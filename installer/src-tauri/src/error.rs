@@ -82,7 +82,7 @@ impl From<Report> for AppError {
                 match err {
                     &SideloadError::AuthWithMessage(code, _) => match code {
                         -20209 => return AppError::AccountLocked(report_str),
-                        // 비밀번호를 보내기 전에 나온다. 없는 이메일이면 이 번호가 온다(12-29 없는 주소로 확인).
+                        // 비밀번호를 보내기 전에 나온다. 없는 이메일(12-29 확인)이나 애플이 설치기를 막았을 때(12-25 · 2027-01-01) 온다.
                         -20970 => return AppError::AppleIdNotFound(report_str),
                         _ => {
                             return AppError::Auth(report_str);

@@ -228,7 +228,7 @@
       "apple_id_not_found": [
         "No Apple Account was found for this email. Check it for typos first.",
         "On your iPhone, open Settings and tap your name to see your Apple Account email. Enter exactly that email.",
-        "If the email matches and this still appears, stop retrying and send us the copied error. Repeated attempts can lock your account."
+        "If the email matches and this still appears, Apple may have changed its sign-in and blocked this installer. Download the newest installer and try once more. If it still appears, send us the copied error. Repeated attempts can lock your account."
       ],
       "auth": [
         "Make sure your credentials are correct and try again, even if they were correct.",
