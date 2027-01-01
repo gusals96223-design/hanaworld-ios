@@ -63,6 +63,8 @@ i18n
   .use(initReactI18next)
   .init({
     fallbackLng: "ko",
+    // 컴퓨터 언어나 옛 판이 남긴 영어 값("i18nextLng")을 따르지 않고, 직접 고른 언어만 기억한다
+    detection: { order: ["localStorage"], lookupLocalStorage: "hanaLang" },
     interpolation: {
       escapeValue: false,
     },

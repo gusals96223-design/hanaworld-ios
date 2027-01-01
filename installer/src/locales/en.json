@@ -92,7 +92,7 @@
     "found_device": "Found device",
     "found_devices": "Found devices",
     "unable_load_devices_prefix": "Unable to load devices",
-    "no_devices_found_period": "No devices found.",
+    "no_devices_found_period": "No devices found.\n1. Connect your iPhone to this computer with a USB cable. Charge-only cables do not work.\n2. Unlock the iPhone and tap \"Trust\" if asked.\n3. Press Refresh below.",
     "selected": "Selected",
     "pairing_in_progress_header": "Pairing with {{device}}...",
     "pairing_in_progress_hint": "Please unlock your device and click \"Trust,\" then enter your passcode if prompted.",
@@ -224,6 +224,11 @@
       "account_locked": [
         "Don't panic! This usually occurs after multiple failed login attempts, but it is completely harmless.",
         "Visit ((link:https://iforgot.apple.com/)) to unlock your account."
+      ],
+      "apple_id_not_found": [
+        "No Apple Account was found for this email. Check it for typos first.",
+        "On your iPhone, open Settings and tap your name to see your Apple Account email. Enter exactly that email.",
+        "If the email matches and this still appears, stop retrying and send us the copied error. Repeated attempts can lock your account."
       ],
       "auth": [
         "Make sure your credentials are correct and try again, even if they were correct.",

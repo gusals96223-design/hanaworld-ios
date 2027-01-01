@@ -148,9 +148,10 @@ export const Device = ({
       loading: t("device.loading_devices"),
       success: (count) => {
         if (count === 0) {
-          return t("device.no_devices_found");
+          // Not a success: show a warning instead of the green check
+          return { message: t("device.no_devices_found"), type: "warning" } as { message: string };
         }
-        return count > 1 ? t("device.found_devices") : t("device.found_device");
+        return { message: count > 1 ? t("device.found_devices") : t("device.found_device") };
       },
       error: (e) => err(t("device.unable_load_devices_prefix"), e),
     });
@@ -200,7 +201,7 @@ export const Device = ({
       <h2 style={{ marginTop: 0 }}>{t("device.title")}</h2>
       <div className="credentials-container">
         {devices.length === 0 && (
-          <div>{t("device.no_devices_found_period")}</div>
+          <div style={{ whiteSpace: "pre-line" }}>{t("device.no_devices_found_period")}</div>
         )}
         {devices.map((device) => {
           const isActive = selectedDevice?.id === device.id;

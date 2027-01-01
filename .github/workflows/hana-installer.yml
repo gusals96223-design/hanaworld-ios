@@ -5,17 +5,16 @@ name: HanaWorld PC installer
 # ponytail: 비공개 저장소라 맥 러너가 비싸서 손으로만 돌린다. 설치기 자체 자동 업데이트는 꺼 둠(서명 키 필요).
 on:
   workflow_dispatch:
+    inputs:
+      os:   # 맥 자리가 모자라면 macos-26-intel 이나 macos-15-intel 로. 어느 쪽이든 두 맥 다 되는 통합본이 나온다
+        default: '["windows-latest","macos-latest"]'
 
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: windows-latest
-            args: ""
-          - platform: macos-latest
-            args: "--target universal-apple-darwin"
+        platform: ${{ fromJSON(inputs.os) }}
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 60
     defaults:
@@ -28,7 +27,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ startsWith(matrix.platform, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - uses: actions/cache@v4
         with:
@@ -52,11 +51,11 @@ jobs:
         run: bunx tauri icon ../Natives/resources/hana/home/logo.png
 
       - name: Build
-        run: bunx tauri build ${{ matrix.args }} --config src-tauri/ci.conf.json
+        run: bunx tauri build ${{ startsWith(matrix.platform, 'macos') && '--target universal-apple-darwin' || '' }} --config src-tauri/ci.conf.json
 
       - uses: actions/upload-artifact@v4
         with:
-          name: hana-installer-${{ runner.os }}
+          name: hana-installer-${{ matrix.platform }}
           path: |
             installer/src-tauri/target/**/release/bundle/nsis/*.exe
             installer/src-tauri/target/**/release/bundle/dmg/*.dmg

@@ -199,7 +199,8 @@ export const AppleID = ({
               className="credentials"
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (!emailInput || !passwordInput) {
+                const email = emailInput.trim();
+                if (!email || !passwordInput) {
                   toast.warning(t("apple_id.enter_email_password"));
                   return;
                 }
@@ -209,7 +210,7 @@ export const AppleID = ({
                 // }
                 let promise = async () => {
                   await invoke("login_new", {
-                    email: emailInput,
+                    email,
                     password: passwordInput,
                     saveCredentials: saveCredentials,
                     anisetteServer,
